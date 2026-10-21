@@ -302,10 +302,22 @@ bool Prism::GetValue(std::string_view key, int* value) const {
 // Given a key, search all the keys in the tree that share
 // a common prefix with that key.
 void Prism::CommonPrefixSearch(std::string_view key, vector<Match>* result) {
-  if (!result || key.empty())
+  if (!result) {
     return;
+  }
+  if (key.empty()) {
+    result->clear();
+    return;
+  }
+  // Upstream bounds the search by the longest key the trie can hold; the
+  // caller's vector may still be reused across calls, so keep its capacity.
   const size_t max_len = max_key_length();
   const size_t len = max_len ? (std::min)(key.size(), max_len) : key.size();
+  // Reserve capacity to avoid repeated reallocation when the caller reuses
+  // the same vector across multiple calls (e.g., inside BuildSyllableGraph).
+  if (result->capacity() < len) {
+    result->reserve(len);
+  }
   result->resize(len);
   size_t num_results =
       trie_->commonPrefixSearch(key.data(), result->data(), len, len);
