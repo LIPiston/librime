@@ -21,6 +21,13 @@ TARGETS = {
 SONAME = "librime.so"
 REPOSITORY = "https://github.com/SandyYuR/librime"
 MAX_ENGINE_BYTES = 96 * 1024 * 1024
+# Sorted allowlist of symbols exported by the engine DSO.
+ENGINE_EXPORTS = (
+    "lince_scored_decode_abi_version",
+    "lince_scored_decode_free",
+    "lince_scored_decode_query",
+    "rime_get_api",
+)
 
 
 def run(*args, capture=False):
@@ -139,8 +146,8 @@ def package(product, output, commit, abi, allow_development=False):
     load_alignments = validate_elf_contract(headers, segments, abi, library.stat().st_size)
     symbols = run(tools / f"llvm-nm{suffix}", "-D", "--defined-only", library, capture=True)
     exports = [line.split()[-1].split("@", 1)[0] for line in symbols.splitlines() if line.strip()]
-    if exports != ["rime_get_api"]:
-        raise ValueError(f"Unexpected exported symbols: {exports}")
+    if sorted(exports) != list(ENGINE_EXPORTS):
+        raise ValueError(f"Unexpected exported symbols: {sorted(exports)}")
 
     record = {
         "schema_version": 1,

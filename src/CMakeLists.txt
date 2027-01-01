@@ -1,7 +1,8 @@
 # rime_api_impl.h is included by rime_api.cc and rime_api_stdbool.cc.
 set(rime_api_src
   rime_api.cc
-  rime_api_stdbool.cc)
+  rime_api_stdbool.cc
+  lince_scored_decode.cc)
 
 file(GLOB rime_base_src CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/rime/*.cc")
 file(GLOB rime_algo_src CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/rime/algo/*.cc")

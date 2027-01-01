@@ -1,6 +1,9 @@
 RIME_ENGINE_1 {
   global:
     rime_get_api;
+    lince_scored_decode_abi_version;
+    lince_scored_decode_free;
+    lince_scored_decode_query;
   local:
     *;
 };

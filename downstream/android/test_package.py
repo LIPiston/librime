@@ -8,7 +8,8 @@ from unittest import mock
 import xml.etree.ElementTree as ET
 
 from artifact_files import artifact_files, replace_tree, sha256, write_checksums
-from package_engine import MAX_ENGINE_BYTES, validate_dynamic_contract, validate_elf_contract
+from package_engine import (ENGINE_EXPORTS, MAX_ENGINE_BYTES,
+                            validate_dynamic_contract, validate_elf_contract)
 from package_plugin_apk import DISCOVERY_ACTION, PACKAGE_NAME, package, render_manifest
 
 
@@ -158,6 +159,28 @@ class EngineElfContractTest(unittest.TestCase):
                         self.dynamic + "  0x1d (RUNPATH) Library runpath: [/tmp]\n"):
             with self.subTest(dynamic=dynamic), self.assertRaises(ValueError):
                 validate_dynamic_contract(dynamic)
+
+
+class EngineExportContractTest(unittest.TestCase):
+    def test_version_script_exposes_exactly_the_engine_export_allowlist(self):
+        script = Path(__file__).with_name("engine-exports.map").read_text()
+        global_symbols = []
+        global_lines = script.split("global:", 1)[1].split("local:", 1)[0]
+        for line in global_lines.splitlines():
+            value = line.strip().rstrip(";")
+            if value:
+                global_symbols.append(value)
+        self.assertEqual(
+            list(ENGINE_EXPORTS),
+            sorted(global_symbols),
+        )
+        self.assertEqual(
+            ["lince_scored_decode_abi_version", "lince_scored_decode_free",
+             "lince_scored_decode_query", "rime_get_api"],
+            list(ENGINE_EXPORTS),
+        )
+        self.assertIn("local:", script)
+        self.assertIn("*;", script)
 
 
 class ArtifactChecksumsTest(unittest.TestCase):
