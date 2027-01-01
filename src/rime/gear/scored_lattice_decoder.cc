@@ -18,6 +18,7 @@
 #include <limits>
 #include <map>
 #include <queue>
+#include <string_view>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -181,6 +182,7 @@ struct ScoredLatticeDecoder::Impl {
     uint32_t idx;
     int32_t value;
     uint8_t depth;
+    char key[16] = {};
   };
 
   struct TrieStateCmp {
@@ -200,6 +202,8 @@ struct ScoredLatticeDecoder::Impl {
     double penalty = 0.0;
     double credibility = 0.0;
     SpellingType type = kNormalSpelling;
+    bool swap_out = false;  // consumes B[0] as the next syllable's first key
+    bool swap_in = false;   // seeded with the previous syllable's trailing key
   };
 
   struct WordOption {
@@ -209,6 +213,8 @@ struct ScoredLatticeDecoder::Impl {
     std::string spelling;  // canonical syllables, no delimiters
     double dict_weight = 0.0;
     double spelling_cost = 0.0;
+    bool starts_with_swap_in = false;
+    bool ends_with_swap_out = false;
   };
 
   struct BeamState {
@@ -224,6 +230,7 @@ struct ScoredLatticeDecoder::Impl {
     double rank_w = 0.0;
     uint64_t text_hash = 0;
     uint64_t spelling_hash = 0;
+    bool pending_swap = false;
   };
 
   struct Lattice {
@@ -333,7 +340,9 @@ struct ScoredLatticeDecoder::Impl {
 
     std::priority_queue<TrieState, std::vector<TrieState>, TrieStateCmp> pq;
     auto push_new = [&](uint32_t node, uint32_t idx, double penalty,
-                        uint8_t depth, int32_t value) {
+                        uint8_t depth, int32_t value,
+                        const TrieState* parent, const char* added,
+                        uint8_t added_len) {
       if (penalty > max_penalty + kEps)
         return;
       uint64_t k = static_cast<uint64_t>(node) * stride + idx;
@@ -347,6 +356,13 @@ struct ScoredLatticeDecoder::Impl {
       ns.idx = idx;
       ns.value = value;
       ns.depth = depth;
+      if (parent) {
+        std::memcpy(ns.key, parent->key, sizeof(ns.key));
+        for (uint8_t i = 0;
+             i < added_len && static_cast<size_t>(parent->depth) + i < 16;
+             ++i)
+          ns.key[parent->depth + i] = added[i];
+      }
       pq.push(ns);
       if (stats.expansions < std::numeric_limits<uint32_t>::max())
         ++stats.expansions;
@@ -368,6 +384,68 @@ struct ScoredLatticeDecoder::Impl {
     std::unordered_map<uint64_t, size_t> edge_index;
     edge_index.reserve(128);
 
+    auto emit_edges = [&](size_t end, int32_t spelling_value, double penalty,
+                          const char* key, size_t key_len, bool swap_out,
+                          bool swap_in) {
+      const uint8_t sbits =
+          (swap_out ? 1u : 0u) | (swap_in ? 2u : 0u);
+      const std::string_view matched_key(key, key_len);
+      for (const auto& [syllable, props] : spellings_for(spelling_value)) {
+        // Abbreviations and completions are pruned: only normal and derived
+        // (fuzzy) syllable edges remain.
+        if (props.type > kFuzzySpelling)
+          continue;
+        const std::string& canonical = syllable_text(syllable);
+        if (canonical.empty())
+          continue;
+        if (swap_out &&
+            (end == 0 || canonical.back() != input[end - 1]))
+          continue;
+        if (swap_in &&
+            (start < 2 || canonical.front() != input[start - 2]))
+          continue;
+        const bool derived =
+            props.type != kNormalSpelling ||
+            matched_key != std::string_view(canonical);
+        // Preserve normal deletion contractions (dng -> deng), but reject
+        // mixed edits with reordered/other derived spellings (hsi/hso/qui).
+        size_t matched = 0;
+        for (char c : canonical) {
+          if (matched < matched_key.size() && matched_key[matched] == c)
+            ++matched;
+        }
+        const bool deletion_contraction =
+            props.type == kNormalSpelling &&
+            matched_key.size() < canonical.size() &&
+            matched == matched_key.size();
+        if (derived && penalty > kEps && !deletion_contraction)
+          continue;
+        uint64_t ek =
+            (static_cast<uint64_t>(end) << 40) |
+            (static_cast<uint64_t>(static_cast<uint32_t>(syllable)) << 16) |
+            static_cast<uint32_t>(spelling_value) |
+            (static_cast<uint64_t>(sbits) << 62);
+        auto it = edge_index.find(ek);
+        if (it == edge_index.end()) {
+          ScoredEdge e;
+          e.start = static_cast<uint16_t>(start);
+          e.end = static_cast<uint16_t>(end);
+          e.syllable = syllable;
+          e.penalty = penalty;
+          e.credibility = props.credibility;
+          e.type = props.type;
+          e.swap_out = swap_out;
+          e.swap_in = swap_in;
+          edge_index.emplace(ek, out.size());
+          out.push_back(e);
+        } else {
+          ScoredEdge& old = out[it->second];
+          if (penalty < old.penalty - 1e-12)
+            old.penalty = penalty;
+        }
+      }
+    };
+
     while (!pq.empty()) {
       if (dl.tick()) {
         stats.deadline_hit = true;
@@ -381,35 +459,9 @@ struct ScoredLatticeDecoder::Impl {
       if (seen[sk] == gen && st.penalty > dist[sk] + 1e-12)
         continue;  // stale
 
-      if (st.value >= 0 && st.idx > start) {
-        const size_t end = st.idx;
-        for (const auto& [syllable, props] : spellings_for(st.value)) {
-          // Abbreviations and completions are pruned: only normal and derived
-          // (fuzzy) syllable edges remain.
-          if (props.type > kFuzzySpelling)
-            continue;
-          uint64_t ek =
-              (static_cast<uint64_t>(end) << 40) |
-              (static_cast<uint64_t>(static_cast<uint32_t>(syllable)) << 16) |
-              static_cast<uint32_t>(st.value);
-          auto it = edge_index.find(ek);
-          if (it == edge_index.end()) {
-            ScoredEdge e;
-            e.start = static_cast<uint16_t>(start);
-            e.end = static_cast<uint16_t>(end);
-            e.syllable = syllable;
-            e.penalty = st.penalty;
-            e.credibility = props.credibility;
-            e.type = props.type;
-            edge_index.emplace(ek, out.size());
-            out.push_back(e);
-          } else {
-            ScoredEdge& old = out[it->second];
-            if (st.penalty < old.penalty - 1e-12)
-              old.penalty = st.penalty;
-          }
-        }
-      }
+      if (st.value >= 0 && st.idx > start)
+        emit_edges(st.idx, st.value, st.penalty, st.key, st.depth, false,
+                   false);
 
       const size_t idx = st.idx;
       const bool has_input = idx < n;
@@ -425,18 +477,18 @@ struct ScoredLatticeDecoder::Impl {
           if (p == kInf)
             continue;
           push_new(kid.node, idx + 1, st.penalty + p, st.depth + 1,
-                   kid.value);
+                   kid.value, &st, &kid.c, 1);
         }
         // deletion (extra typed key)
         push_new(st.node, idx + 1, st.penalty + DeleteCost(idx), st.depth,
-                 st.value);
+                 st.value, &st, nullptr, 0);
       }
 
       // insertion (omitted typed key): any child, input_idx unchanged
       if (static_cast<size_t>(st.depth) + 1 <= max_depth) {
         for (const auto& kid : kids) {
           push_new(kid.node, idx, st.penalty + opts.edit_cost_insertion,
-                   st.depth + 1, kid.value);
+                   st.depth + 1, kid.value, &st, &kid.c, 1);
         }
       }
 
@@ -450,7 +502,7 @@ struct ScoredLatticeDecoder::Impl {
             continue;
           push_new(kid.node, idx + 2,
                    st.penalty + opts.edit_cost_duplicate + p, st.depth + 1,
-                   kid.value);
+                   kid.value, &st, &kid.c, 1);
         }
       }
 
@@ -471,9 +523,248 @@ struct ScoredLatticeDecoder::Impl {
           for (const auto& kid2 : kids2) {
             if (kid2.c != second)
               continue;
+            const char added[2] = {first, second};
             push_new(kid2.node, idx + 2,
                      st.penalty + opts.edit_cost_transposition, st.depth + 2,
-                     kid2.value);
+                     kid2.value, &st, added, 2);
+            break;
+          }
+        }
+      }
+
+      // cross-syllable transposition (A syllable last key B0, then B's first
+      // key A_last): consume both keys here as this syllable's terminal and
+      // reserve B0 for a paired swap_in search at idx + 2.
+      if (has_input && idx + 1 < n && input[idx] != input[idx + 1] &&
+          static_cast<size_t>(st.depth) + 1 <= max_depth) {
+        bool root_has_next = false;
+        for (const auto& root_kid : children(0)) {
+          if (root_kid.c == input[idx]) {
+            root_has_next = true;
+            break;
+          }
+        }
+        if (root_has_next) {
+          for (const auto& kid : kids) {
+            if (kid.c != input[idx + 1])
+              continue;
+            if (kid.value >= 0) {
+              const double np =
+                  st.penalty + opts.edit_cost_transposition;
+              if (np <= max_penalty + kEps) {
+                char akey[16] = {};
+                std::memcpy(akey, st.key, sizeof(akey));
+                akey[st.depth] = input[idx + 1];
+                emit_edges(idx + 2, kid.value, np, akey, st.depth + 1, true,
+                           false);
+              }
+            }
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  // Search the suffix of syllable B for a boundary swap seeded by the previous
+  // syllable's trailing raw key B0 (input[start - 2]). B0 is not charged again.
+  void search_swap_in(size_t start,
+                      double max_penalty,
+                      Deadline& dl,
+                      ScoredLatticeStats& stats,
+                      std::vector<double>& dist,
+                      std::vector<uint32_t>& seen,
+                      uint32_t gen,
+                      std::vector<ScoredEdge>& out) {
+    const size_t n = input.size();
+    const size_t stride = n + 1;
+    const size_t max_depth =
+        std::min<size_t>(prism->max_key_length(), 16);
+    if (start < 2 || start >= n || max_depth < 2)
+      return;
+    const char seed_char = input[start - 2];
+    const TrieChild* seed = nullptr;
+    for (const auto& kid : children(0)) {
+      if (kid.c == seed_char) {
+        seed = &kid;
+        break;
+      }
+    }
+    if (!seed)
+      return;
+
+    std::priority_queue<TrieState, std::vector<TrieState>, TrieStateCmp> pq;
+    auto push_new = [&](uint32_t node, uint32_t idx, double penalty,
+                        uint8_t depth, int32_t value,
+                        const TrieState* parent, const char* added,
+                        uint8_t added_len) {
+      if (penalty > max_penalty + kEps)
+        return;
+      uint64_t k = static_cast<uint64_t>(node) * stride + idx;
+      if (seen[k] == gen && penalty >= dist[k] - 1e-12)
+        return;
+      seen[k] = gen;
+      dist[k] = penalty;
+      TrieState ns;
+      ns.penalty = penalty;
+      ns.node = node;
+      ns.idx = idx;
+      ns.value = value;
+      ns.depth = depth;
+      if (parent) {
+        std::memcpy(ns.key, parent->key, sizeof(ns.key));
+        for (uint8_t i = 0;
+             i < added_len && static_cast<size_t>(parent->depth) + i < 16;
+             ++i)
+          ns.key[parent->depth + i] = added[i];
+      }
+      pq.push(ns);
+      if (stats.expansions < std::numeric_limits<uint32_t>::max())
+        ++stats.expansions;
+    };
+
+    TrieState root;
+    root.penalty = 0.0;
+    root.node = seed->node;
+    root.idx = static_cast<uint32_t>(start);
+    root.value = seed->value;
+    root.depth = 1;
+    root.key[0] = seed_char;
+    {
+      uint64_t k = static_cast<uint64_t>(seed->node) * stride + start;
+      seen[k] = gen;
+      dist[k] = 0.0;
+    }
+    pq.push(root);
+
+    std::unordered_map<uint64_t, size_t> edge_index;
+    edge_index.reserve(64);
+
+    auto emit_edges = [&](size_t end, int32_t spelling_value, double penalty,
+                          const char* key, size_t key_len) {
+      const std::string_view matched_key(key, key_len);
+      for (const auto& [syllable, props] : spellings_for(spelling_value)) {
+        if (props.type > kFuzzySpelling)
+          continue;
+        const std::string& canonical = syllable_text(syllable);
+        if (canonical.empty() || canonical.front() != seed_char)
+          continue;
+        const bool derived =
+            props.type != kNormalSpelling ||
+            matched_key != std::string_view(canonical);
+        // Preserve normal deletion contractions (dng -> deng), but reject
+        // mixed edits with reordered/other derived spellings (hsi/hso/qui).
+        size_t matched = 0;
+        for (char c : canonical) {
+          if (matched < matched_key.size() && matched_key[matched] == c)
+            ++matched;
+        }
+        const bool deletion_contraction =
+            props.type == kNormalSpelling &&
+            matched_key.size() < canonical.size() &&
+            matched == matched_key.size();
+        if (derived && penalty > kEps && !deletion_contraction)
+          continue;
+        uint64_t ek =
+            (static_cast<uint64_t>(end) << 40) |
+            (static_cast<uint64_t>(static_cast<uint32_t>(syllable)) << 16) |
+            static_cast<uint32_t>(spelling_value) |
+            (static_cast<uint64_t>(2u) << 62);
+        auto it = edge_index.find(ek);
+        if (it == edge_index.end()) {
+          ScoredEdge e;
+          e.start = static_cast<uint16_t>(start);
+          e.end = static_cast<uint16_t>(end);
+          e.syllable = syllable;
+          e.penalty = penalty;
+          e.credibility = props.credibility;
+          e.type = props.type;
+          e.swap_in = true;
+          edge_index.emplace(ek, out.size());
+          out.push_back(e);
+        } else {
+          ScoredEdge& old = out[it->second];
+          if (penalty < old.penalty - 1e-12)
+            old.penalty = penalty;
+        }
+      }
+    };
+
+    while (!pq.empty()) {
+      if (dl.tick()) {
+        stats.deadline_hit = true;
+        stats.truncated = true;
+        return;
+      }
+      TrieState st = pq.top();
+      pq.pop();
+
+      uint64_t sk = static_cast<uint64_t>(st.node) * stride + st.idx;
+      if (seen[sk] == gen && st.penalty > dist[sk] + 1e-12)
+        continue;
+
+      if (st.value >= 0 && st.idx > start && st.depth >= 2)
+        emit_edges(st.idx, st.value, st.penalty, st.key, st.depth);
+
+      const size_t idx = st.idx;
+      const bool has_input = idx < n;
+      const auto& kids = children(st.node);
+
+      if (has_input) {
+        for (const auto& kid : kids) {
+          if (static_cast<size_t>(st.depth) + 1 > max_depth)
+            break;
+          const double p =
+              key_cost[idx][static_cast<unsigned char>(kid.c - 'a')];
+          if (p == kInf)
+            continue;
+          push_new(kid.node, idx + 1, st.penalty + p, st.depth + 1,
+                   kid.value, &st, &kid.c, 1);
+        }
+        push_new(st.node, idx + 1, st.penalty + DeleteCost(idx), st.depth,
+                 st.value, &st, nullptr, 0);
+      }
+
+      if (static_cast<size_t>(st.depth) + 1 <= max_depth) {
+        for (const auto& kid : kids) {
+          push_new(kid.node, idx, st.penalty + opts.edit_cost_insertion,
+                   st.depth + 1, kid.value, &st, &kid.c, 1);
+        }
+      }
+
+      if (has_input && idx + 1 < n && input[idx] == input[idx + 1] &&
+          static_cast<size_t>(st.depth) + 1 <= max_depth) {
+        for (const auto& kid : kids) {
+          const double p =
+              key_cost[idx][static_cast<unsigned char>(kid.c - 'a')];
+          if (p == kInf)
+            continue;
+          push_new(kid.node, idx + 2,
+                   st.penalty + opts.edit_cost_duplicate + p, st.depth + 1,
+                   kid.value, &st, &kid.c, 1);
+        }
+      }
+
+      if (has_input && idx + 1 < n && input[idx] != input[idx + 1] &&
+          static_cast<size_t>(st.depth) + 2 <= max_depth) {
+        const char first = input[idx + 1];
+        const char second = input[idx];
+        const TrieChild* k1 = nullptr;
+        for (const auto& kid : kids) {
+          if (kid.c == first) {
+            k1 = &kid;
+            break;
+          }
+        }
+        if (k1) {
+          const auto& kids2 = children(k1->node);
+          for (const auto& kid2 : kids2) {
+            if (kid2.c != second)
+              continue;
+            const char added[2] = {first, second};
+            push_new(kid2.node, idx + 2,
+                     st.penalty + opts.edit_cost_transposition, st.depth + 2,
+                     kid2.value, &st, added, 2);
             break;
           }
         }
@@ -491,6 +782,10 @@ struct ScoredLatticeDecoder::Impl {
         return a.end < b.end;
       if (a.syllable != b.syllable)
         return a.syllable < b.syllable;
+      const uint8_t sa_bits = (a.swap_out ? 1u : 0u) | (a.swap_in ? 2u : 0u);
+      const uint8_t sb_bits = (b.swap_out ? 1u : 0u) | (b.swap_in ? 2u : 0u);
+      if (sa_bits != sb_bits)
+        return sa_bits < sb_bits;
       const double sa = a.credibility - kw * a.penalty;
       const double sb = b.credibility - kw * b.penalty;
       if (sa != sb)
@@ -504,8 +799,12 @@ struct ScoredLatticeDecoder::Impl {
     size_t i = 0;
     while (i < raw.size()) {
       size_t j = i;
+      const uint8_t bits = (raw[i].swap_out ? 1u : 0u) |
+                           (raw[i].swap_in ? 2u : 0u);
       while (j < raw.size() && raw[j].end == raw[i].end &&
-             raw[j].syllable == raw[i].syllable)
+             raw[j].syllable == raw[i].syllable &&
+             (((raw[j].swap_out ? 1u : 0u) |
+               (raw[j].swap_in ? 2u : 0u)) == bits))
         ++j;
       const size_t keep = std::min(kMaxSpellingVariants, j - i);
       for (size_t k = 0; k < keep; ++k)
@@ -523,6 +822,12 @@ struct ScoredLatticeDecoder::Impl {
                     return a.penalty < b.penalty;
                   if (a.credibility != b.credibility)
                     return a.credibility > b.credibility;
+                  const uint8_t sa_bits =
+                      (a.swap_out ? 1u : 0u) | (a.swap_in ? 2u : 0u);
+                  const uint8_t sb_bits =
+                      (b.swap_out ? 1u : 0u) | (b.swap_in ? 2u : 0u);
+                  if (sa_bits != sb_bits)
+                    return sa_bits < sb_bits;
                   if (a.end != b.end)
                     return a.end < b.end;
                   return a.syllable < b.syllable;
@@ -624,8 +929,10 @@ struct ScoredLatticeDecoder::Impl {
       std::unordered_map<uint64_t, size_t> lookup;
       lookup.reserve(lat.vertices[s].size() * 2);
       for (const auto& e : lat.vertices[s]) {
-        uint64_t k = (static_cast<uint64_t>(e.end) << 32) |
-                     static_cast<uint32_t>(e.syllable);
+        const uint64_t sbits =
+            (e.swap_out ? 1ull : 0ull) | (e.swap_in ? 2ull : 0ull);
+        uint64_t k = (static_cast<uint64_t>(e.end) << 34) |
+                     (sbits << 32) | static_cast<uint32_t>(e.syllable);
         auto it = lookup.find(k);
         if (it == lookup.end()) {
           lookup.emplace(k, dedup[s].size());
@@ -675,6 +982,8 @@ struct ScoredLatticeDecoder::Impl {
       double score = 0.0;
       const List<table::Entry>* entries = nullptr;
       const table::Entry* long_entry = nullptr;
+      bool starts_swap_in = false;
+      bool ends_swap_out = false;
     };
 
     const size_t max_syll = std::max<size_t>(1, kMaxWordSyllables);
@@ -688,7 +997,9 @@ struct ScoredLatticeDecoder::Impl {
         stats.truncated = true;
         return;
       }
-      std::map<std::pair<uint16_t, std::vector<SyllableId>>, MatchRec> matches;
+      std::map<std::tuple<uint16_t, std::vector<SyllableId>, uint8_t>,
+               MatchRec>
+          matches;
       std::vector<SyllableId> code;
       bool aborted = false;
 
@@ -696,8 +1007,12 @@ struct ScoredLatticeDecoder::Impl {
                         double pen,
                         double cred,
                         const List<table::Entry>* entries,
-                        const table::Entry* long_entry) {
-        auto key = std::make_pair(end, code);
+                        const table::Entry* long_entry,
+                        bool starts_swap_in,
+                        bool ends_swap_out) {
+        const uint8_t sbits =
+            (starts_swap_in ? 1u : 0u) | (ends_swap_out ? 2u : 0u);
+        auto key = std::make_tuple(end, code, sbits);
         const double score = cred - kw * pen;
         auto it = matches.find(key);
         bool take = (it == matches.end());
@@ -718,6 +1033,8 @@ struct ScoredLatticeDecoder::Impl {
           rec.score = score;
           rec.entries = entries;
           rec.long_entry = long_entry;
+          rec.starts_swap_in = starts_swap_in;
+          rec.ends_swap_out = ends_swap_out;
           if (it == matches.end())
             matches.emplace(std::move(key), std::move(rec));
           else
@@ -731,7 +1048,9 @@ struct ScoredLatticeDecoder::Impl {
                              size_t pos,
                              double remaining,
                              double pen,
-                             double cred) -> void {
+                             double cred,
+                             bool starts_swap_in,
+                             bool pending_swap) -> void {
         if (aborted)
           return;
         const size_t extra_len = le.extra_code.size;
@@ -744,6 +1063,8 @@ struct ScoredLatticeDecoder::Impl {
         for (const ScoredEdge* ep : found->second) {
           if (aborted)
             return;
+          if (ep->swap_in != pending_swap)
+            continue;
           if (ep->penalty > remaining + kEps)
             continue;
           if (dl.tick()) {
@@ -756,10 +1077,12 @@ struct ScoredLatticeDecoder::Impl {
           const double np = pen + ep->penalty;
           const double nc = cred + ep->credibility;
           if (k + 1 == extra_len) {
-            record(ep->end, np, nc, nullptr, &le.entry);
+            record(ep->end, np, nc, nullptr, &le.entry, starts_swap_in,
+                   ep->swap_out);
           } else {
             self_extra(self_extra, le, k + 1, ep->end,
-                       remaining - ep->penalty, np, nc);
+                       remaining - ep->penalty, np, nc, starts_swap_in,
+                       ep->swap_out);
           }
           code.pop_back();
         }
@@ -771,12 +1094,16 @@ struct ScoredLatticeDecoder::Impl {
                             size_t pos,
                             double remaining,
                             double pen,
-                            double cred) -> void {
+                            double cred,
+                            bool starts_swap_in,
+                            bool pending_swap) -> void {
         if (aborted || remaining < -kEps)
           return;
         for (const ScoredEdge& e : dedup[pos]) {
           if (aborted)
             return;
+          if (e.swap_in != pending_swap)
+            continue;
           if (e.penalty > remaining + kEps)
             continue;
           if (dl.tick()) {
@@ -792,13 +1119,15 @@ struct ScoredLatticeDecoder::Impl {
           const double np = pen + e.penalty;
           const double nc = cred + e.credibility;
           if (node->entries.size > 0)
-            record(e.end, np, nc, &node->entries, nullptr);
+            record(e.end, np, nc, &node->entries, nullptr, starts_swap_in,
+                   e.swap_out);
           if (node->next_level) {
             if (depth == 1) {
               if (max_syll > 2) {
                 const auto& next_trunk = node->next_level->trunk();
                 self_trunk(self_trunk, next_trunk, 2, e.end,
-                           remaining - e.penalty, np, nc);
+                           remaining - e.penalty, np, nc, starts_swap_in,
+                           e.swap_out);
               }
             } else {
               // After three syllables the remaining dictionary entries are
@@ -820,7 +1149,8 @@ struct ScoredLatticeDecoder::Impl {
                     break;
                   }
                   match_extra(match_extra, le, 0, e.end,
-                              remaining - e.penalty, np, nc);
+                              remaining - e.penalty, np, nc, starts_swap_in,
+                              e.swap_out);
                 }
               }
             }
@@ -849,10 +1179,12 @@ struct ScoredLatticeDecoder::Impl {
         const double p1 = e1.penalty;
         const double c1 = e1.credibility;
         if (n1.entries.size > 0)
-          record(e1.end, p1, c1, &n1.entries, nullptr);
+          record(e1.end, p1, c1, &n1.entries, nullptr, e1.swap_in,
+                 e1.swap_out);
         if (n1.next_level && max_syll > 1) {
           const auto& trunk = n1.next_level->trunk();
-          walk_trunk(walk_trunk, trunk, 1, e1.end, word_budget - p1, p1, c1);
+          walk_trunk(walk_trunk, trunk, 1, e1.end, word_budget - p1, p1, c1,
+                     e1.swap_in, e1.swap_out);
         }
         code.pop_back();
       }
@@ -948,6 +1280,8 @@ struct ScoredLatticeDecoder::Impl {
           wo.dict_weight =
               static_cast<double>(ent.weight) - kLog1e8 + rec.credibility;
           wo.spelling_cost = rec.penalty;
+          wo.starts_with_swap_in = rec.starts_swap_in;
+          wo.ends_with_swap_out = rec.ends_swap_out;
           uint32_t oid = static_cast<uint32_t>(options.size());
           options.push_back(std::move(wo));
           options_at_start[start].push_back(oid);
@@ -1042,6 +1376,7 @@ struct ScoredLatticeDecoder::Impl {
     lat.vertices.resize(n + 1);
     std::vector<uint8_t> reachable(n + 1, 0);
     reachable[0] = 1;
+    std::vector<uint8_t> swap_out_in(n + 1, 0);
 
     const size_t stride = n + 1;
     std::vector<double> dist(trie_size * stride, 0.0);
@@ -1059,10 +1394,17 @@ struct ScoredLatticeDecoder::Impl {
       ++gen;
       std::vector<ScoredEdge> raw;
       search_start(start, max_edit_penalty, dl, stats, dist, seen, gen, raw);
+      if (swap_out_in[start] && start >= 2) {
+        ++gen;
+        search_swap_in(start, max_edit_penalty, dl, stats, dist, seen, gen,
+                       raw);
+      }
       finalize_start(start, raw, lat.vertices);
       for (const auto& e : lat.vertices[start]) {
         if (e.end < n)
           reachable[e.end] = 1;
+        if (e.swap_out && e.end <= n)
+          swap_out_in[e.end] = 1;
       }
       if (stats.deadline_hit)
         break;
@@ -1178,9 +1520,19 @@ struct ScoredLatticeDecoder::Impl {
             break;
           }
           const WordOption& wo = options_out[oid];
+          if (wo.starts_with_swap_in != src.pending_swap)
+            continue;
           double g = 0.0;
           double dict_add = wo.dict_weight;
-          if (stats.grammar_active) {
+          // A single full-span WordOption is a phrase candidate, not a Poet
+          // sentence. Legacy ContextualWeighted skips grammar when there is no
+          // preceding text and Poet::MakeSentences excludes the single-word
+          // full-span sentence, so the phrase keeps its dictionary weight and
+          // gets neither Grammar::Query nor the inactive fallback penalty.
+          const bool single_phrase = (src.word_count == 0 && wo.end == n);
+          if (single_phrase) {
+            g = 0.0;
+          } else if (stats.grammar_active) {
             uint32_t ctx_id =
                 gc.context_for(src.prev_word_id, src.last_word_id);
             bool is_rear = (wo.end == n);
@@ -1204,6 +1556,7 @@ struct ScoredLatticeDecoder::Impl {
           ns.dict_w = src.dict_w + dict_add;
           ns.gram_w = src.gram_w + g;
           ns.spell_cost = src.spell_cost + wo.spelling_cost;
+          ns.pending_swap = wo.ends_with_swap_out;
           // Internal rank only; spelling_cost is never folded into the
           // published total_weight.
           ns.rank_w = ns.dict_w + ns.gram_w - ranking_weight * ns.spell_cost;
@@ -1213,6 +1566,13 @@ struct ScoredLatticeDecoder::Impl {
               fnv_append(src.spelling_hash, wo.spelling.data(),
                          wo.spelling.size());
           ns.spelling_hash = fnv_append(ns.spelling_hash, "\x1f", 1);
+          const uint8_t swap_bits =
+              (wo.starts_with_swap_in ? 1u : 0u) |
+              (wo.ends_with_swap_out ? 2u : 0u);
+          if (swap_bits)
+            ns.spelling_hash =
+                fnv_append(ns.spelling_hash,
+                           reinterpret_cast<const char*>(&swap_bits), 1);
           uint32_t nid = static_cast<uint32_t>(pool.size());
           pool.push_back(ns);
           buckets[wo.end].push_back(nid);
@@ -1239,7 +1599,7 @@ struct ScoredLatticeDecoder::Impl {
       prune_bucket(buckets[n]);
       for (uint32_t id : buckets[n]) {
         const BeamState& st = pool[id];
-        if (st.end_pos != n)
+        if (st.end_pos != n || st.pending_swap)
           continue;
         std::vector<uint32_t> chain;
         for (uint32_t p = id; p != 0xffffffffu && p < pool.size();

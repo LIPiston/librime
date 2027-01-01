@@ -48,10 +48,12 @@ int g_fake_grammar_delay_ms = 0;
 class FakeGrammar : public rime::Grammar {
  public:
   explicit FakeGrammar(int delay_ms = 0) : delay_ms_(delay_ms) {}
-  double Query(const std::string& /*context*/,
+  double Query(const std::string& context,
                const std::string& word,
-               bool /*is_rear*/) override {
+               bool is_rear) override {
     ++queries;
+    ++queried_words[word];
+    if (context.empty() && is_rear) ++empty_context_queries[word];
     if (delay_ms_ > 0) {
       std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms_));
     }
@@ -66,7 +68,7 @@ class FakeGrammar : public rime::Grammar {
     if (word == "放")
       return -1.75;
     if (word == "看")
-      return -2.0;
+      return 0.25;  // two-word 看+看 still tests a positive grammar sum
     if (word == "心")
       return -1.9;
     if (word == "当")
@@ -78,6 +80,8 @@ class FakeGrammar : public rime::Grammar {
     return kFallbackPenalty;
   }
   int queries = 0;
+  std::map<std::string,int> queried_words;
+  std::map<std::string,int> empty_context_queries;
 
  private:
   int delay_ms_;
@@ -116,6 +120,9 @@ class SyntheticDictionaryFixture : public ::testing::Test {
     abbreviation.properties.credibility = -0.693147;
     script["f"].push_back(abbreviation);
 
+    // Both derived keys intentionally retain kNormalSpelling, as in lince.
+    script["afng"].push_back(rime::Spelling("fang"));
+    script["fng"].push_back(rime::Spelling("fang"));
     {
       rime::Prism builder(prism_path_);
       builder.Remove();
@@ -262,7 +269,9 @@ TEST_F(ScoredLatticeDecoderDirectTest,
   EXPECT_EQ("nifang", candidate->spelling);
   EXPECT_EQ(0.0, candidate->spelling_cost);
   EXPECT_GE(candidate->spelling_cost, 0.0);
-  EXPECT_DOUBLE_EQ(-2.5, candidate->grammar_weight);
+  // A full-span dictionary entry is a phrase even when it has two syllables.
+  EXPECT_DOUBLE_EQ(0.0, candidate->grammar_weight);
+  EXPECT_EQ(0, grammar.empty_context_queries["你放"]);
   EXPECT_NEAR(candidate->dictionary_weight + candidate->grammar_weight,
               candidate->total_weight, 1e-9);
   EXPECT_LE(candidate->dictionary_weight, 0.0);
@@ -320,7 +329,7 @@ TEST_F(ScoredLatticeDecoderDirectTest, PrunesAbbreviationEdges) {
 }
 
 TEST_F(ScoredLatticeDecoderDirectTest,
-       GrammarInactiveMovesFallbackIntoDictionaryWeight) {
+       SinglePhraseSkipsGrammarAndInactiveFallback) {
   FakeGrammar grammar;
   auto active_options = MakeOptions("nifang");
   active_options.model_active = true;
@@ -340,8 +349,10 @@ TEST_F(ScoredLatticeDecoderDirectTest,
   EXPECT_EQ(0.0, inactive_candidate->grammar_weight);
   EXPECT_EQ(inactive_candidate->dictionary_weight,
             inactive_candidate->total_weight);
-  EXPECT_NEAR(active_candidate->dictionary_weight + kFallbackPenalty,
-              inactive_candidate->dictionary_weight, 1e-9);
+  EXPECT_DOUBLE_EQ(0.0, active_candidate->grammar_weight);
+  EXPECT_DOUBLE_EQ(active_candidate->dictionary_weight,
+                   inactive_candidate->dictionary_weight);
+  EXPECT_EQ(0, grammar.empty_context_queries["你放"]);
 }
 
 TEST_F(ScoredLatticeDecoderDirectTest,
@@ -747,3 +758,72 @@ TEST_F(ScoredLatticeAbiTest, CapabilityRejectionsReturnUnsupported) {
 }
 
 }  // namespace
+
+TEST_F(ScoredLatticeDecoderDirectTest, MultiwordSentenceRetainsPerWordFallback) {
+  auto options = MakeOptions("nifangxin");
+  auto result = Decode("nifangxin", options);
+  const auto* candidate = FindCandidate(result, "你放心");
+  ASSERT_NE(nullptr, candidate);
+  EXPECT_EQ(0.0, candidate->grammar_weight);
+  EXPECT_EQ(candidate->dictionary_weight, candidate->total_weight);
+  // Best two-word path is 你放(-1.0) + 心(-1.3); one fallback per word.
+  EXPECT_NEAR(-2.3 - 2*18.420680743952367 + 2*kFallbackPenalty, candidate->dictionary_weight, 1e-5);
+}
+
+TEST_F(ScoredLatticeDecoderDirectTest, BoundaryTranspositionChargedOnce) {
+  // ni|fang -> nf|iang: adjacent raw keys cross a syllable boundary.
+  for (const auto& raw : {std::string("nfiang"), std::string("nfiangxin")}) {
+    auto options = MakeOptions(raw);
+    auto result = Decode(raw, options);
+    const auto* candidate = FindCandidate(result, raw == "nfiang" ? "你放" : "你放心");
+    ASSERT_NE(nullptr, candidate);
+    EXPECT_DOUBLE_EQ(1.25, candidate->spelling_cost);
+    EXPECT_NEAR(candidate->dictionary_weight + candidate->grammar_weight,
+                candidate->total_weight, 1e-9);
+  }
+}
+
+TEST_F(ScoredLatticeAbiTest, ActiveGrammarAllowsSinglePhraseZeroContribution) {
+  auto warmup = RunQuery("nifang", {}, LINCE_SCORED_QUERY_MODEL_ACTIVE, session_);
+  lince_scored_decode_free(&warmup);
+  const auto before = SnapshotUserDb();
+  auto result = RunQuery("nifang", {}, LINCE_SCORED_QUERY_MODEL_ACTIVE, session_);
+  ASSERT_EQ(LINCE_SCORED_STATUS_OK, result.status);
+  ASSERT_EQ(1u, result.grammar_active);
+  bool found = false;
+  for (uint32_t i=0; i<result.candidate_count; ++i) {
+    const auto& c = result.candidates[i];
+    EXPECT_NEAR(c.dictionary_weight+c.grammar_weight,c.total_weight,1e-9);
+    if (Text(result,i)=="你放" && c.grammar_weight==0.0) {
+      found=true;
+      EXPECT_DOUBLE_EQ(c.dictionary_weight,c.total_weight);
+    }
+  }
+  EXPECT_TRUE(found);
+  EXPECT_EQ(before, SnapshotUserDb());
+  lince_scored_decode_free(&result);
+}
+
+TEST_F(ScoredLatticeDecoderDirectTest, NarrowDerivedReorderingRejectedAfterEdit) {
+  auto options=MakeOptions("nixfng", {{2, {{'a',1.0,LINCE_KEY_FLAG_ADJACENT}}}});
+  options.budget_ms=1000;
+  auto result=Decode("nixfng",options);
+  for (const auto& c : result) {
+    if (c.text == "你放") {
+      EXPECT_GT(c.spelling_cost, 1.0);
+    }
+  }
+}
+TEST_F(ScoredLatticeDecoderDirectTest, NarrowNormalDeletionContractionRetained) {
+  auto options=MakeOptions("nixng", {{2, {{'f',1.0,LINCE_KEY_FLAG_ADJACENT}}}});
+  options.budget_ms=1000;
+  auto result=Decode("nixng",options);
+  const auto* c=FindCandidate(result,"你放");
+  ASSERT_NE(nullptr,c); EXPECT_DOUBLE_EQ(1.0,c->spelling_cost);
+}
+TEST_F(ScoredLatticeDecoderDirectTest, NarrowZeroEditDerivedSpellingRetained) {
+  auto options=MakeOptions("niafng");options.budget_ms=1000;
+  auto result=Decode("niafng",options);
+  const auto* c=FindCandidate(result,"你放");
+  ASSERT_NE(nullptr,c); EXPECT_DOUBLE_EQ(0.0,c->spelling_cost);
+}
