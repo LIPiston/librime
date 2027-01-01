@@ -1,5 +1,19 @@
 <meta charset="UTF-8">
 
+# librime（移动端 / Android 定制维护版）
+
+本仓库（[`LIPiston/librime`](https://github.com/LIPiston/librime)）基于官方上游 [`rime/librime`](https://github.com/rime/librime)（基线 `1.19.2` / `4e056fe1`）维护，**仅面向移动端（Android）使用**，主要服务于 [猞猁拼音 Android（`rime-lince-android`）](https://github.com/LIPiston/rime-lince-android)。主维护分支为 `master`，保留上游完整历史与 BSD 3-Clause 许可。
+
+> 计划脱离 GitHub fork 网络独立维护，后续定期从上游 `rime/librime` 同步更新。桌面端与其他平台构建不在本仓库的主要验证范围内。
+
+### 相对上游的移动端改动
+
+- **旁路带权格解码器（`ScoredLatticeDecoder`）与私有 C ABI v1**：新增 `src/rime/gear/scored_lattice_decoder.{h,cc}` 与 `src/lince_scored_decode.{h,cc}`（导出 `lince_scored_decode_{abi_version,query,free}`），支持只读词典索引直遍、同音节多编辑、跨音节相邻换位、单词条 `phrase` 权重对齐及窄派生拼写过滤，不写入 `userdb`，不污染上游 `RimeApi`、`syllabifier` 或 `script_translator`。
+- **Android 四 ABI SDK 构建与导出门禁**：位于 `downstream/android/` 与 `.github/workflows/android-sdk.yml`，从源码构建 `armeabi-v7a`、`arm64-v8a`、`x86`、`x86_64` 静态 SDK，并校验私有三符号完整导出。
+- **一次性合入的 Android 下游补丁**：迁入 [`SandyYuR/librime`](https://github.com/SandyYuR/librime)（`zhongzhou`）的 9 笔补丁（合入提交 `8cefc433`），涵盖音节/编码栏、九键字面过滤、查询缓存、重映射保护、忘词刷新、冷启动配置指纹与学习事务等；来源记录见 [`downstream/manifest.json`](downstream/manifest.json) 与 [`downstream/README.zh-CN.md`](downstream/README.zh-CN.md)。
+
+---
+
 RIME: Rime Input Method Engine
 ===
 ![Build status](https://github.com/rime/librime/actions/workflows/commit-ci.yml/badge.svg)
