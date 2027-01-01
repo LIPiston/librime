@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -361,8 +362,8 @@ TEST_F(LinceScoredDecodeAbiTest, ScalarBoundsAreRejected) {
                 [&] { query_.key_count = query_.raw_len + 1u; });
   ExpectInvalid("key_candidate_count zero",
                 [&] { query_.key_candidate_count = 0u; });
-  ExpectInvalid("key_candidate_count 257",
-                [&] { query_.key_candidate_count = 257u; });
+  ExpectInvalid("key_candidate_count 513",
+                [&] { query_.key_candidate_count = 513u; });
   ExpectInvalid("max_spellings zero",
                 [&] { query_.max_spellings = 0u; });
   ExpectInvalid("max_spellings 97",
@@ -414,12 +415,16 @@ TEST_F(LinceScoredDecodeAbiTest, KeyOffsetsAndPerKeyCandidateCountsAreValidated)
     offsets_[1] = 0u;
     SyncPointers();
   });
-  ExpectInvalid("key has five candidates", [&] {
+  ExpectInvalid("key has nine candidates", [&] {
     raw_ = "abc";
-    offsets_ = {0u, 5u, 6u, 7u};
-    chars_ = {'a', 'a', 'a', 'a', 'a', 'b', 'c'};
-    costs_ = {0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0};
+    offsets_ = {0u, 9u, 10u, 11u};
+    chars_ = {'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'b', 'c'};
+    costs_ = {0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0};
     flags_ = {LINCE_KEY_FLAG_ACTUAL,
+              LINCE_KEY_FLAG_ADJACENT,
+              LINCE_KEY_FLAG_ADJACENT,
+              LINCE_KEY_FLAG_ADJACENT,
+              LINCE_KEY_FLAG_ADJACENT,
               LINCE_KEY_FLAG_ADJACENT,
               LINCE_KEY_FLAG_ADJACENT,
               LINCE_KEY_FLAG_ADJACENT,
@@ -711,14 +716,19 @@ TEST_F(LinceScoredDecodeAbiTest, FailureClearsPreviouslyPopulatedOutputFields) {
 TEST_F(LinceScoredDecodeAbiTest, FreeIsNullSafeAndIdempotent) {
   lince_scored_decode_free(nullptr);
 
-  Candidate dummy_candidate{};
-  const char dummy_strings[] = "x";
+  Candidate* allocated_candidates =
+      static_cast<Candidate*>(std::malloc(sizeof(Candidate)));
+  ASSERT_NE(nullptr, allocated_candidates);
+  char* allocated_strings = static_cast<char*>(std::malloc(2));
+  ASSERT_NE(nullptr, allocated_strings);
+  allocated_strings[0] = 'x';
+  allocated_strings[1] = 'y';
   GuardedResult guarded{};
   guarded.result = InitResult();
   guarded.result.candidate_count = 3;
   guarded.result.strings_bytes = 9;
-  guarded.result.candidates = &dummy_candidate;
-  guarded.result.strings = dummy_strings;
+  guarded.result.candidates = allocated_candidates;
+  guarded.result.strings = allocated_strings;
   for (auto& word : guarded.guard)
     word = 0xA5A5A5A5u;
 
@@ -745,6 +755,8 @@ TEST_F(LinceScoredDecodeAbiTest, FreeIsNullSafeAndIdempotent) {
   EXPECT_EQ(0u, zeroed.candidate_count);
   EXPECT_EQ(0u, zeroed.strings_bytes);
 
+  Candidate dummy_candidate{};
+  const char dummy_strings[] = "x";
   GuardedResult small{};
   small.result = InitResult();
   small.result.data_size = 4;  // no pointer/count field is covered

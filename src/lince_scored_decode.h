@@ -56,8 +56,8 @@ extern "C" {
 /* ---- v1 limits (hard caps; query values must be within these ranges) ---- */
 #define LINCE_SCORED_MAX_RAW_LEN              64u
 #define LINCE_SCORED_MAX_KEYS                 64u
-#define LINCE_SCORED_MAX_KEY_CANDIDATES       256u
-#define LINCE_SCORED_MAX_KEY_CANDIDATES_PER_KEY 4u
+#define LINCE_SCORED_MAX_KEY_CANDIDATES       512u
+#define LINCE_SCORED_MAX_KEY_CANDIDATES_PER_KEY 8u
 #define LINCE_SCORED_MAX_MAX_SPELLINGS        96u
 #define LINCE_SCORED_MAX_MAX_SENTENCES        32u
 #define LINCE_SCORED_MAX_BEAM_WIDTH           64u
@@ -66,6 +66,7 @@ extern "C" {
 #define LINCE_SCORED_MAX_TEXT_BYTES           512u
 #define LINCE_SCORED_MAX_STRINGS_BYTES        32768u
 #define LINCE_SCORED_MAX_COST                 100.0
+#define LINCE_SCORED_MAX_GRAMMAR_BONUS        100.0
 #define LINCE_SCORED_WEIGHT_FLOOR             (-10000.0) /* strictly greater than this */
 
 /* Slots are caller-owned and fully initialized; callee never writes beyond data_size. */
@@ -102,7 +103,7 @@ typedef struct lince_scored_candidate_v1 {
     uint32_t flags;        /* LINCE_SCORED_CAND_*; unknown bits rejected */
     double   total_weight;      /* finite, (WEIGHT_FLOOR, 0]; log weight, LC2 scale */
     double   dictionary_weight; /* finite, (WEIGHT_FLOOR, 0]; dictionary/entry contribution */
-    double   grammar_weight;    /* finite, (WEIGHT_FLOOR, 0]; 0.0 exactly when grammar inactive */
+    double   grammar_weight;    /* finite, (WEIGHT_FLOOR, +100]; 0.0 exactly when grammar inactive */
     double   spelling_cost;     /* finite, [0, MAX_COST]; >= 0; 0 for actual spelling */
 } lince_scored_candidate_v1;
 
