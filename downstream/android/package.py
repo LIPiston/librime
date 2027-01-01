@@ -12,6 +12,69 @@ import zipfile
 from build import LIBRARIES, LOCK, sha256, source_lock_digest
 
 
+SCORED_DECODE_SYMBOLS = frozenset({
+    "lince_scored_decode_abi_version",
+    "lince_scored_decode_query",
+    "lince_scored_decode_free",
+})
+
+
+def defined_function_symbols(obj):
+    """Read ELF32/ELF64 static symbols without needing an NDK in the package job."""
+    if len(obj) < 52 or obj[:4] != b"\x7fELF" or obj[4] not in (1, 2) or obj[5] != 1:
+        raise ValueError("Invalid little-endian ELF object")
+    elf64 = obj[4] == 2
+    header_size, section_size, symbol_size = (64, 64, 24) if elf64 else (52, 40, 16)
+    if len(obj) < header_size:
+        raise ValueError("Truncated ELF header")
+    section_offset = struct.unpack_from("<Q" if elf64 else "<I", obj, 40 if elf64 else 32)[0]
+    entry_size, count = struct.unpack_from("<HH", obj, 58 if elf64 else 46)
+    if entry_size != section_size or not count or section_offset < header_size:
+        raise ValueError("Invalid ELF section table")
+
+    def region(offset, size):
+        if offset > len(obj) or size > len(obj) - offset:
+            raise ValueError("Truncated ELF section")
+        return obj[offset:offset + size]
+
+    region(section_offset, count * entry_size)
+    sections = []
+    for index in range(count):
+        start = section_offset + index * entry_size
+        kind = struct.unpack_from("<I", obj, start + 4)[0]
+        offset, size, link, _, _, stride = struct.unpack_from(
+            "<QQIIQQ" if elf64 else "<IIIIII", obj, start + (24 if elf64 else 16))
+        sections.append((kind, offset, size, link, stride))
+    defined = set()
+    for kind, offset, size, link, stride in sections:
+        if kind != 2:  # SHT_SYMTAB; dynamic symbols do not establish archive definitions.
+            continue
+        if stride != symbol_size or size % stride or link >= count or sections[link][0] != 3:
+            raise ValueError("Invalid ELF symbol table")
+        strings = region(sections[link][1], sections[link][2])
+        symbols = region(offset, size)
+        for start in range(0, size, stride):
+            name = struct.unpack_from("<I", symbols, start)[0]
+            info = symbols[start + (4 if elf64 else 12)]
+            section = struct.unpack_from("<H", symbols, start + (6 if elf64 else 14))[0]
+            if not section or info >> 4 not in (1, 2) or info & 0x0f != 2:
+                continue  # Undefined, local and non-function symbols cannot satisfy this ABI.
+            end = strings.find(b"\0", name)
+            if name >= len(strings) or end < 0:
+                raise ValueError("Invalid ELF symbol name")
+            defined.add(strings[name:end])
+    return defined
+
+
+def verify_scored_decode(include, objects, abi):
+    if not (include / "lince_scored_decode.h").is_file():
+        raise ValueError(f"Missing private scored-decode header: {abi}")
+    defined = set().union(*(defined_function_symbols(obj) for obj in objects))
+    missing = SCORED_DECODE_SYMBOLS - {name.decode("ascii") for name in defined if name.isascii()}
+    if missing:
+        raise ValueError(f"Missing defined private scored-decode symbols: {abi}: {', '.join(sorted(missing))}")
+
+
 def archive_objects(path):
     data = path.read_bytes()
     if not data.startswith(b"!<arch>\n"):
@@ -60,6 +123,8 @@ def verify(root, commit, development=False, abis=None):
             objects = list(archive_objects(path))
             if not objects or any((obj[4], struct.unpack_from("<H", obj, 18)[0]) != architectures[abi] for obj in objects):
                 raise ValueError(f"Wrong object architecture: {path}")
+            if name == "librime":
+                verify_scored_decode(root / name / abi / "include", objects, abi)
         header = root / "librime" / abi / "include/rime_api.h"
         if sha256(header) != manifest["rime_api_sha256"]:
             raise ValueError(f"API checksum mismatch: {abi}")

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "repository": "https://github.com/SandyYuR/librime",
-  "maintenance_branch": "zhongzhou",
+  "repository": "https://github.com/LIPiston/librime",
+  "maintenance_branch": "lince-lattice",
   "upstream_repository": "https://github.com/rime/librime",
   "upstream_commit": "4e056fe1ee3bf55b92c53835f661919c499e98c2",
   "migration": {

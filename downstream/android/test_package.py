@@ -2,15 +2,135 @@
 import json
 import os
 from pathlib import Path
+import struct
 import tempfile
 import unittest
 from unittest import mock
 import xml.etree.ElementTree as ET
 
 from artifact_files import artifact_files, replace_tree, sha256, write_checksums
+from build import LIBRARIES, LOCK, source_lock_digest
+from package import SCORED_DECODE_SYMBOLS, defined_function_symbols, verify
 from package_engine import (ENGINE_EXPORTS, MAX_ENGINE_BYTES,
                             validate_dynamic_contract, validate_elf_contract)
 from package_plugin_apk import DISCOVERY_ACTION, PACKAGE_NAME, package, render_manifest
+
+
+class SdkPrivateSymbolsTest(unittest.TestCase):
+    commit = "a" * 40
+    architectures = {"armeabi-v7a": (1, 40), "arm64-v8a": (2, 183),
+                     "x86": (1, 3), "x86_64": (2, 62)}
+
+    @classmethod
+    def elf(cls, abi, *, omitted=None, undefined=None, local=None, data=None):
+        """Minimal relocatable objects containing independently controlled ELF symbols."""
+        bits, machine = cls.architectures[abi]
+        wide = bits == 2
+        header_size, section_size, symbol_size = (64, 64, 24) if wide else (52, 40, 16)
+        strings = bytearray(b"\0")
+        symbols = bytearray(symbol_size)  # Mandatory null symbol.
+        for name in sorted(SCORED_DECODE_SYMBOLS):
+            if name == omitted:
+                continue
+            offset = len(strings)
+            strings.extend(name.encode() + b"\0")
+            info = (0 if name == local else 1) << 4 | (1 if name == data else 2)
+            section = 0 if name == undefined else 3
+            symbols.extend(struct.pack("<IBBHQQ", offset, info, 0, section, 0, 1) if wide else
+                           struct.pack("<IIIBBH", offset, 0, 1, info, 0, section))
+        strings_offset = header_size + 4 * section_size
+        symbols_offset = strings_offset + len(strings)
+        text_offset = symbols_offset + len(symbols)
+        ident = b"\x7fELF" + bytes((bits, 1, 1)) + b"\0" * 9
+        header = struct.pack("<16sHHIQQQIHHHHHH" if wide else "<16sHHIIIIIHHHHHH",
+                             ident, 1, machine, 1, 0, 0, header_size, 0,
+                             header_size, 0, 0, section_size, 4, 0)
+        sections = bytearray(section_size)
+        for kind, offset, size, link, stride in (
+                (3, strings_offset, len(strings), 0, 0),
+                (2, symbols_offset, len(symbols), 1, symbol_size),
+                (1, text_offset, 1, 0, 0)):
+            sections.extend(struct.pack("<IIQQQQIIQQ" if wide else "<IIIIIIIIII",
+                                        0, kind, 0, 0, offset, size, link, 0, 1, stride))
+        return header + sections + strings + symbols + b"\0"
+
+    @staticmethod
+    def archive(obj):
+        member = f"{'fixture.o/':<16}{0:<12}{0:<6}{0:<6}{'100644':<8}{len(obj):<10}`\n".encode()
+        return b"!<arch>\n" + member + obj + (b"\n" if len(obj) % 2 else b"")
+
+    def make_sdk(self, root):
+        lock = json.loads(LOCK.read_text())
+        for abi in lock["abis"]:
+            manifest = {"abi": abi, "librime_commit": self.commit, "source_tree": "b" * 40,
+                        "sources_lock_sha256": source_lock_digest(), "sources": lock["sources"],
+                        "link_smoke_test": "passed", "dependency_archives_sha256": {},
+                        **{key: lock[key] for key in ("ndk", "cmake", "platform")}}
+            for name, library in LIBRARIES.items():
+                archive = root / name / abi / "lib" / library
+                archive.parent.mkdir(parents=True, exist_ok=True)
+                archive.write_bytes(self.archive(self.elf(abi)))
+                if name == "librime":
+                    manifest["archive_sha256"] = sha256(archive)
+                else:
+                    manifest["dependency_archives_sha256"][name] = sha256(archive)
+            include = root / "librime" / abi / "include"
+            include.mkdir(parents=True)
+            header = include / "rime_api.h"
+            header.write_text("get_input_tabs free_input_tabs select_tab clear_tabs delete_candidate")
+            (include / "lince_scored_decode.h").write_text("/* private ABI fixture */")
+            manifest["rime_api_sha256"] = sha256(header)
+            path = root / "librime" / abi / "share/rime/source-manifest.json"
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps(manifest))
+        (root / "opencc/data").mkdir(parents=True)
+        (root / "opencc/data/s2t.json").write_text("{}")
+        (root / "licenses").mkdir()
+        (root / "licenses/librime-LICENSE").write_text("fixture")
+        return lock["abis"]
+
+    def test_complete_four_abi_sdk_passes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            abis = self.make_sdk(root)
+            self.assertEqual(abis, [item["abi"] for item in verify(root, self.commit)])
+
+    def test_missing_header_fails_for_each_abi(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for abi in self.make_sdk(root):
+                with self.subTest(abi=abi):
+                    header = root / "librime" / abi / "include/lince_scored_decode.h"
+                    header.unlink()
+                    with self.assertRaisesRegex(ValueError, f"Missing private scored-decode header: {abi}"):
+                        verify(root, self.commit)
+                    header.write_text("/* restored fixture */")
+
+    def test_missing_or_undefined_functions_fail_for_each_abi(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for abi in self.make_sdk(root):
+                archive = root / "librime" / abi / "lib/librime.a"
+                manifest_path = root / "librime" / abi / "share/rime/source-manifest.json"
+                manifest = json.loads(manifest_path.read_text())
+                for symbol in sorted(SCORED_DECODE_SYMBOLS):
+                    for defect in ("omitted", "undefined", "local", "data"):
+                        with self.subTest(abi=abi, symbol=symbol, defect=defect):
+                            archive.write_bytes(self.archive(self.elf(abi, **{defect: symbol})))
+                            manifest["archive_sha256"] = sha256(archive)
+                            manifest_path.write_text(json.dumps(manifest))
+                            with self.assertRaisesRegex(ValueError, f"Missing defined.*{abi}: {symbol}"):
+                                verify(root, self.commit)
+                archive.write_bytes(self.archive(self.elf(abi)))
+                manifest["archive_sha256"] = sha256(archive)
+                manifest_path.write_text(json.dumps(manifest))
+
+    def test_malformed_symbol_tables_fail_closed(self):
+        for abi in self.architectures:
+            valid = self.elf(abi)
+            for obj in (b"not ELF", valid[:51], valid[:-2]):
+                with self.subTest(abi=abi, bytes=len(obj)), self.assertRaises(ValueError):
+                    defined_function_symbols(obj)
 
 
 class PluginManifestTest(unittest.TestCase):

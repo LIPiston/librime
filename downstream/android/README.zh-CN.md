@@ -19,14 +19,16 @@ python3 downstream/android/build.py --abi arm64-v8a --work build/android
 
 ## 验证与发布
 
-1. 在 `zhongzhou` 更新源码、必要的依赖锁及插件补丁，运行源码 CI 和 Android SDK CI。后者执行原生回归、四 ABI 完整编译与最终链接验证。
-2. 核验 SDK CI 的 `rime-android-sdk` 产物。打包前验证每个静态库的全部 ELF 对象架构、库/接口摘要、工具链、依赖、OpenCC 数据完整性和必需的定制 API。
+1. 当前发行来源为 `LIPiston/librime` 的 `lince-lattice` 分支。在该分支更新源码、必要的依赖锁及插件补丁，运行源码测试和 Android SDK CI。SDK 工作流保留 `zhongzhou`、`build/android-sdk-*` 推送触发，并接受以 `zhongzhou` 或 `lince-lattice` 为目标的 PR。后者执行原生回归、四 ABI 完整编译与最终链接验证。
+2. 核验 SDK CI 的 `rime-android-sdk` 产物。打包前验证每个静态库的全部 ELF 对象架构、库/接口摘要、工具链、依赖、OpenCC 数据完整性和必需的定制 API。每个 ABI 还必须包含 `include/lince_scored_decode.h`，且 `librime.a` 静态符号表中必须有 `lince_scored_decode_{abi_version,query,free}` 三个全局或弱函数定义；未定义引用、本地符号和同名数据不能满足门禁。打包 job 直接读取 ELF32/ELF64，无需另装 NDK。
 3. 在已验证提交上创建一个新的 `android-sdk-<日期>-<版本>` 标签；Android SDK CI 完成后自动发布该标签对应的 SDK。已发布标签和产物不覆盖；发现问题发布新版本。
 4. 在输入法修改 `native/rime-sdk.lock.json` 的固定标签、源码提交与包摘要，运行下载校验、JNI 链接审计和 APK 回归。输入法更新只涉及源码仓库和输入法仓库。
 
 SDK 包含七个静态库、头文件、OpenCC 数据、许可证和来源清单。引擎的 Android 日志由上游内置日志层直接交给系统 `liblog`。`libspdlog.a` 仍随包提供以兼容现有 SDK 文件清单。新版 SDK 接入中州鹅时，JNI 链接和审计需同步移除对 spdlog 对象参与链接的要求。每个 ABI 的 `source-manifest.json` 记录本仓库源码/官方基线、工具链、依赖及插件和补丁摘要。SDK 顶层清单再记录全部文件摘要。
 
 ## 外置引擎（.so 与提供方 APK）
+
+当前 `.so` 来源元数据使用 `LIPiston/librime`；提供方 APK 的既有身份 `org.rime.plugin.sandyyur.librime`／`sandyyur-librime` 暂保留以维持兼容，下述工作流分支与签名条件仍按外置引擎工作流自身配置执行。
 
 除 SDK 外，本仓库还按输入法的外置引擎协议产出可导入的动态库和提供方 APK。工作流 `.github/workflows/android-engine.yml` 在推送 `zhongzhou` 或 `build/android-engine-*`，且改动匹配其 `paths` 列表时自动触发；目标为 `zhongzhou` 的 PR 也需匹配该路径列表。工作流用固定 NDK 与 CMake 编译 `arm64-v8a`，产出两个 artifact：`librime-arm64-so-<提交>` 与 `librime-arm64-apk-<提交>`。
 

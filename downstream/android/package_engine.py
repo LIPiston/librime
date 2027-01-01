@@ -19,7 +19,7 @@ TARGETS = {
     "x86_64": "x86_64-linux-android",
 }
 SONAME = "librime.so"
-REPOSITORY = "https://github.com/SandyYuR/librime"
+REPOSITORY = "https://github.com/LIPiston/librime"
 MAX_ENGINE_BYTES = 96 * 1024 * 1024
 # Sorted allowlist of symbols exported by the engine DSO.
 ENGINE_EXPORTS = (
