@@ -2,7 +2,7 @@ name: Android ARM64 engine
 
 on:
   push:
-    branches: [zhongzhou, 'build/android-engine-*']
+    branches: [master, 'build/android-engine-*']
     paths:
       - 'src/**'
       - 'include/**'
@@ -14,7 +14,7 @@ on:
       - 'downstream/android/**'
       - '.github/workflows/android-engine.yml'
   pull_request:
-    branches: [zhongzhou]
+    branches: [master]
     paths:
       - 'src/**'
       - 'include/**'
@@ -87,7 +87,7 @@ jobs:
           RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_ENGINE_KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_ENGINE_KEY_PASSWORD }}
         run: |
-          if [ "$GITHUB_REF" = refs/heads/zhongzhou ] && [ "$GITHUB_EVENT_NAME" != pull_request ] && [ -n "$KEYSTORE_BASE64" ]; then
+          if [ "$GITHUB_REF" = refs/heads/master ] && [ "$GITHUB_EVENT_NAME" != pull_request ] && [ -n "$KEYSTORE_BASE64" ]; then
             test -n "$RELEASE_STORE_PASSWORD" && test -n "$RELEASE_KEY_ALIAS" && test -n "$RELEASE_KEY_PASSWORD"
             printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/engine.jks"
             echo 'channel=release' >> "$GITHUB_OUTPUT"

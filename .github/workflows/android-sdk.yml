@@ -2,10 +2,10 @@ name: Android SDK
 
 on:
   push:
-    branches: [zhongzhou, lince-lattice, 'build/android-sdk-*']
+    branches: [master, 'build/android-sdk-*']
     tags: ['android-sdk-*']
   pull_request:
-    branches: [zhongzhou, lince-lattice]
+    branches: [master]
   workflow_dispatch:
 
 permissions:
