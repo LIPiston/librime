@@ -8,7 +8,9 @@
 #define RIME_SCRIPT_TRANSLATOR_H_
 
 #include <rime/algo/algebra.h>
+#include <rime/algo/syllabifier.h>
 #include <rime/common.h>
+#include <rime/context.h>
 #include <rime/gear/memory.h>
 #include <rime/gear/translator_commons.h>
 #include <rime/translation.h>
@@ -20,9 +22,24 @@ class Code;
 class Corrector;
 struct DictEntry;
 class Dictionary;
+class FuzzySpellingProjection;
 class Poet;
 class UserDictionary;
-struct SyllableGraph;
+
+class ConstraintFilteredTranslation : public CacheTranslation {
+ public:
+  ConstraintFilteredTranslation(
+      an<Translation> translation,
+      Dictionary* dict,
+      const vector<Context::TabConstraint>& constraints);
+  bool Next() override;
+
+ protected:
+  bool MatchesConstraints(const an<Candidate>& candidate);
+
+  Dictionary* dict_;
+  vector<Context::TabConstraint> constraints_;
+};
 
 class ScriptTranslator : public Translator,
                          public Memory,
@@ -52,6 +69,21 @@ class ScriptTranslator : public Translator,
   int max_word_length() const { return max_word_length_; }
   int core_word_length() const;
   Projection* canonicalizer() const { return canonicalizer_.get(); }
+  FuzzySpellingProjection* fuzzy_projection() const {
+    return fuzzy_projection_.get();
+  }
+  bool UseLiteralTabLabels(const string& input, size_t position) const;
+
+  //! Collect possible tab entries from the SyllableGraph
+  RIME_DLL void CollectSyllableTabs(size_t start_pos,
+                                    vector<InputTabEntry>* tabs) const;
+
+  // override Translator virtual methods
+  void CollectInputTabs(size_t position,
+                        vector<InputTabEntry>* tabs) const override {
+    CollectSyllableTabs(position, tabs);
+  }
+  Dictionary* primary_dictionary() const override { return dict(); }
 
  protected:
   int max_homophones_ = 1;
@@ -62,6 +94,7 @@ class ScriptTranslator : public Translator,
   bool enable_correction_ = false;
   bool enable_word_completion_ = false;
   the<Projection> canonicalizer_;
+  an<FuzzySpellingProjection> fuzzy_projection_;
   the<Corrector> corrector_;
   the<Poet> poet_;
   vector<an<Phrase>> queue_;

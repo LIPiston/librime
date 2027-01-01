@@ -7,6 +7,8 @@
 #ifndef RIME_CONTEXT_H_
 #define RIME_CONTEXT_H_
 
+#include <cstdint>
+
 #include <rime/commit_history.h>
 #include <rime/common.h>
 #include <rime/composition.h>
@@ -14,7 +16,9 @@
 namespace rime {
 
 class Candidate;
+class Db;
 class KeyEvent;
+struct LearningRound;
 
 class RIME_DLL Context {
  public:
@@ -29,6 +33,9 @@ class RIME_DLL Context {
   ~Context() = default;
 
   bool Commit();
+  // Identity of the currently dispatched commit notification. Zero outside
+  // this context's Commit() notification.
+  uint64_t commit_id() const;
   string GetCommitText() const;
   string GetScriptText() const;
   Preedit GetPreedit() const;
@@ -61,9 +68,16 @@ class RIME_DLL Context {
   bool ReopenPreviousSelection();
   bool ClearNonConfirmedComposition();
   bool RefreshNonConfirmedComposition();
+  // Request a rebuild of the non-confirmed composition to be performed once
+  // the current delete_notifier dispatch has finished. Refreshing in the
+  // middle of the dispatch let later listeners observe a different (already
+  // re-translated) candidate and delete a second, unrelated word.
+  void requestCompositionRefresh();
 
   void set_input(const string& value);
   const string& input() const { return input_; }
+  string shadow_input() const;
+  string shadow_input(size_t start, size_t end) const;
 
   void set_caret_pos(size_t caret_pos);
   size_t caret_pos() const { return caret_pos_; }
@@ -97,7 +111,29 @@ class RIME_DLL Context {
   }
   KeyEventNotifier& unhandled_key_notifier() { return unhandled_key_notifier_; }
 
+  // Tab constraint for syllable disambiguation (简拼/T9)
+  struct TabConstraint {
+    size_t position;  // input position where constraint applies
+    string label;     // selected tab label (e.g., "n", "cè")
+    size_t span;      // how many input chars this constraint consumes
+  };
+  const vector<TabConstraint>& tab_constraints() const {
+    return tab_constraints_;
+  }
+  size_t NextTabPosition() const;
+  void PushTabCursor(size_t position);
+  void PopTabCursor();
+  void ClearTabCursors();
+  size_t CurrentTabCursor() const;
+  void AddTabConstraint(size_t position, const string& label, size_t span);
+  void ClearTabConstraints();
+  void UndoLastTabConstraint();
+
  private:
+  friend class UserDictionary;
+  // A slot for this database only for the duration of this commit notification.
+  weak<LearningRound>* learning_round(const Db* db) const;
+
   string GetSoftCursor() const;
 
   string input_;
@@ -106,6 +142,9 @@ class RIME_DLL Context {
   CommitHistory commit_history_;
   map<string, bool> options_;
   map<string, string> properties_;
+  vector<size_t> tab_cursors_;
+  vector<TabConstraint> tab_constraints_;
+  bool composition_refresh_pending_ = false;
 
   Notifier commit_notifier_;
   Notifier select_notifier_;

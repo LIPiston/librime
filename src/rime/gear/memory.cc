@@ -126,13 +126,13 @@ bool Memory::ProcessSegmentOnCommit(CommitEntry& commit_entry,
 }
 
 void Memory::OnCommit(Context* ctx) {
-  if (!user_dict_ || user_dict_->readonly())
+  if (!ctx || !user_dict_ || user_dict_->readonly())
     return;
   // set by the frontend for input fields that ask not to be learned from,
   // e.g. password fields or private browsing windows.
   if (ctx->get_option("private_mode"))
     return;
-  StartSession();
+  user_dict_->NewTransactionForCommit(*ctx);
   CommitEntry commit_entry(this);
   for (auto& seg : ctx->composition()) {
     ProcessSegmentOnCommit(commit_entry, seg);
@@ -148,18 +148,25 @@ void Memory::OnDeleteEntry(Context* ctx) {
     const DictEntry& entry(phrase->entry());
     LOG(INFO) << "deleting entry: '" << entry.text << "'.";
     user_dict_->UpdateEntry(entry, -1);  // mark as deleted in user dict
-    ctx->RefreshNonConfirmedComposition();
+    // Do not rebuild the composition here: delete_notifier_ is a multicast
+    // signal and several translators (each owning a user dictionary) listen to
+    // it. Refreshing mid-dispatch re-translated the composition, so the
+    // remaining listeners read a different candidate and deleted a second,
+    // unrelated word ("forget one word, lose two"). Ask for one rebuild after
+    // the whole dispatch instead.
+    ctx->requestCompositionRefresh();
   }
 }
 
-void Memory::OnUnhandledKey(Context* /*ctx*/, const KeyEvent& key) {
-  if (!user_dict_ || user_dict_->readonly())
+void Memory::OnUnhandledKey(Context* ctx, const KeyEvent& key) {
+  if (!ctx || !user_dict_ || user_dict_->readonly())
     return;
   if ((key.modifier() & ~kShiftMask) == 0) {
-    if (key.keycode() == XK_BackSpace && DiscardSession()) {
+    if (key.keycode() == XK_BackSpace &&
+        user_dict_->RevertRecentTransactionForContext(*ctx)) {
       return;  // forget about last commit
     }
-    FinishSession();
+    user_dict_->CommitPendingTransactionForContext(*ctx);
   }
 }
 
