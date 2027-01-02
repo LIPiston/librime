@@ -90,7 +90,8 @@ class ScoredLatticeDecoder {
   // Returns full-coverage candidates only. On deadline expiry returns empty
   // and sets stats->deadline_hit.
   std::vector<ScoredLatticeCandidate> Decode(
-      const std::string& raw, ScoredLatticeStats* stats = nullptr);
+      const std::string& raw,
+      ScoredLatticeStats* stats = nullptr);
 
  private:
   struct Impl;

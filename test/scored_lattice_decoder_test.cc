@@ -53,7 +53,8 @@ class FakeGrammar : public rime::Grammar {
                bool is_rear) override {
     ++queries;
     ++queried_words[word];
-    if (context.empty() && is_rear) ++empty_context_queries[word];
+    if (context.empty() && is_rear)
+      ++empty_context_queries[word];
     if (delay_ms_ > 0) {
       std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms_));
     }
@@ -80,8 +81,8 @@ class FakeGrammar : public rime::Grammar {
     return kFallbackPenalty;
   }
   int queries = 0;
-  std::map<std::string,int> queried_words;
-  std::map<std::string,int> empty_context_queries;
+  std::map<std::string, int> queried_words;
+  std::map<std::string, int> empty_context_queries;
 
  private:
   int delay_ms_;
@@ -102,8 +103,7 @@ class SyntheticDictionaryFixture : public ::testing::Test {
   void SetUp() override {
     table_path_ = rime::path{std::string(kDictName) + ".table.bin"};
     prism_path_ = rime::path{std::string(kDictName) + ".prism.bin"};
-    syllables_ = {"ba",  "dang", "fang", "hang", "kan",
-                  "ni",  "xin"};
+    syllables_ = {"ba", "dang", "fang", "hang", "kan", "ni", "xin"};
     ids_.clear();
     size_t next_id = 0;
     for (const auto& syllable : syllables_)
@@ -158,13 +158,10 @@ class SyntheticDictionaryFixture : public ::testing::Test {
     std::sort(vocabulary.entries.begin(), vocabulary.entries.end(),
               [&](const rime::Vocabulary::Entry& a,
                   const rime::Vocabulary::Entry& b) {
-                const size_t common =
-                    std::min(a.code_length, b.code_length);
+                const size_t common = std::min(a.code_length, b.code_length);
                 for (size_t k = 0; k < common; ++k) {
-                  const auto sa =
-                      vocabulary.codes[a.code_offset + k];
-                  const auto sb =
-                      vocabulary.codes[b.code_offset + k];
+                  const auto sa = vocabulary.codes[a.code_offset + k];
+                  const auto sb = vocabulary.codes[b.code_offset + k];
                   if (sa != sb)
                     return sa < sb;
                 }
@@ -208,8 +205,7 @@ rime::ScoredLatticeOptions MakeOptions(const std::string& raw,
   options.key_candidates.resize(raw.size());
   for (size_t i = 0; i < raw.size(); ++i) {
     auto& list = options.key_candidates[i];
-    list.push_back(
-        {raw[i], 0.0, LINCE_KEY_FLAG_ACTUAL});
+    list.push_back({raw[i], 0.0, LINCE_KEY_FLAG_ACTUAL});
     auto it = extras.find(i);
     if (it != extras.end()) {
       for (const auto& [ch, cost, flags] : it->second)
@@ -247,8 +243,8 @@ class ScoredLatticeDecoderDirectTest : public SyntheticDictionaryFixture {
       rime::ScoredLatticeOptions options,
       rime::Grammar* grammar = nullptr,
       rime::ScoredLatticeStats* stats_out = nullptr) {
-    rime::ScoredLatticeDecoder decoder(dictionary_.get(), prism_.get(),
-                                       grammar, std::move(options));
+    rime::ScoredLatticeDecoder decoder(dictionary_.get(), prism_.get(), grammar,
+                                       std::move(options));
     rime::ScoredLatticeStats stats;
     auto result = decoder.Decode(raw, &stats);
     if (stats_out)
@@ -384,16 +380,15 @@ TEST_F(ScoredLatticeDecoderDirectTest,
 
 class ScoredLatticeAbiTest : public SyntheticDictionaryFixture {
  protected:
-  static constexpr int32_t kQueryDataSize = static_cast<int32_t>(
-      sizeof(lince_scored_query_v1) - sizeof(int32_t));
+  static constexpr int32_t kQueryDataSize =
+      static_cast<int32_t>(sizeof(lince_scored_query_v1) - sizeof(int32_t));
 
   void SetUp() override {
     SyntheticDictionaryFixture::SetUp();
     api_ = rime_get_api();
     ASSERT_NE(nullptr, api_);
     g_fake_grammar_delay_ms = 0;
-    rime::Registry::instance().Register("grammar",
-                                        new FakeGrammarComponent());
+    rime::Registry::instance().Register("grammar", new FakeGrammarComponent());
     {
       std::ofstream gram("fake.gram");
       gram << "fake grammar placeholder";
@@ -445,12 +440,11 @@ class ScoredLatticeAbiTest : public SyntheticDictionaryFixture {
               "  page_size: 20\n";
   }
 
-  lince_scored_result_v1 RunQuery(
-      const std::string& raw,
-      const Extras& extras,
-      uint32_t flags,
-      RimeSessionId session,
-      uint32_t budget_ms = 12u) {
+  lince_scored_result_v1 RunQuery(const std::string& raw,
+                                  const Extras& extras,
+                                  uint32_t flags,
+                                  RimeSessionId session,
+                                  uint32_t budget_ms = 12u) {
     std::vector<uint32_t> offsets;
     std::vector<uint8_t> chars;
     std::vector<double> costs;
@@ -509,14 +503,13 @@ class ScoredLatticeAbiTest : public SyntheticDictionaryFixture {
   static std::string Text(const lince_scored_result_v1& result,
                           uint32_t index) {
     const auto& candidate = result.candidates[index];
-    return std::string(result.strings + candidate.text_off,
-                       candidate.text_len);
+    return std::string(result.strings + candidate.text_off, candidate.text_len);
   }
 
-  static std::map<std::string, std::pair<uintmax_t, std::filesystem::file_time_type>>
+  static std::map<std::string,
+                  std::pair<uintmax_t, std::filesystem::file_time_type>>
   SnapshotUserDb() {
-    std::map<std::string,
-             std::pair<uintmax_t, std::filesystem::file_time_type>>
+    std::map<std::string, std::pair<uintmax_t, std::filesystem::file_time_type>>
         snapshot;
     std::error_code ec;
     for (const auto& entry : std::filesystem::recursive_directory_iterator(
@@ -524,8 +517,7 @@ class ScoredLatticeAbiTest : public SyntheticDictionaryFixture {
              ec)) {
       if (ec)
         break;
-      if (entry.path().filename().string().find(".userdb") ==
-          std::string::npos)
+      if (entry.path().filename().string().find(".userdb") == std::string::npos)
         continue;
       const auto size = entry.file_size(ec);
       if (ec)
@@ -583,8 +575,7 @@ TEST_F(ScoredLatticeAbiTest,
       EXPECT_EQ(6u, candidate.covered_len);
       EXPECT_GE(candidate.text_len, 1u);
       EXPECT_GE(candidate.spelling_len, 2u);
-      EXPECT_LE(candidate.spelling_len,
-                LINCE_SCORED_MAX_SPELLING_BYTES);
+      EXPECT_LE(candidate.spelling_len, LINCE_SCORED_MAX_SPELLING_BYTES);
       EXPECT_EQ(0u, candidate.flags & ~LINCE_SCORED_CAND_KNOWN_MASK);
     }
     lince_scored_decode_free(&result);
@@ -592,10 +583,9 @@ TEST_F(ScoredLatticeAbiTest,
   EXPECT_EQ(before, SnapshotUserDb());
 }
 
-TEST_F(ScoredLatticeAbiTest,
-       GrammarActiveAllowsPositiveGrammarAndWeightsAdd) {
-  auto result = RunQuery("kankan", {},
-                         LINCE_SCORED_QUERY_MODEL_ACTIVE, session_);
+TEST_F(ScoredLatticeAbiTest, GrammarActiveAllowsPositiveGrammarAndWeightsAdd) {
+  auto result =
+      RunQuery("kankan", {}, LINCE_SCORED_QUERY_MODEL_ACTIVE, session_);
   ASSERT_EQ(LINCE_SCORED_STATUS_OK, result.status);
   ASSERT_GE(result.candidate_count, 1u);
   EXPECT_EQ(1u, result.grammar_active);
@@ -637,11 +627,11 @@ TEST_F(ScoredLatticeAbiTest, RepeatedCallsAreDeterministic) {
   const Extras extras{
       {0, {{'f', 1.25, LINCE_KEY_FLAG_EXPLICIT}}},
   };
-  auto first = RunQuery("hang", extras, LINCE_SCORED_QUERY_MODEL_ACTIVE,
-                        session_);
+  auto first =
+      RunQuery("hang", extras, LINCE_SCORED_QUERY_MODEL_ACTIVE, session_);
   ASSERT_EQ(LINCE_SCORED_STATUS_OK, first.status);
-  auto second = RunQuery("hang", extras, LINCE_SCORED_QUERY_MODEL_ACTIVE,
-                         session_);
+  auto second =
+      RunQuery("hang", extras, LINCE_SCORED_QUERY_MODEL_ACTIVE, session_);
   ASSERT_EQ(LINCE_SCORED_STATUS_OK, second.status);
   ASSERT_EQ(first.candidate_count, second.candidate_count);
   EXPECT_EQ(first.grammar_active, second.grammar_active);
@@ -663,10 +653,11 @@ TEST_F(ScoredLatticeAbiTest, RepeatedCallsAreDeterministic) {
   lince_scored_decode_free(&second);
 }
 
-TEST_F(ScoredLatticeAbiTest, TimeoutReturnsBudgetExhaustedWithNoResidualOutput) {
+TEST_F(ScoredLatticeAbiTest,
+       TimeoutReturnsBudgetExhaustedWithNoResidualOutput) {
   g_fake_grammar_delay_ms = 5;
-  auto result = RunQuery("kankan", {}, LINCE_SCORED_QUERY_MODEL_ACTIVE,
-                         session_, 1u);
+  auto result =
+      RunQuery("kankan", {}, LINCE_SCORED_QUERY_MODEL_ACTIVE, session_, 1u);
   g_fake_grammar_delay_ms = 0;
   EXPECT_EQ(LINCE_SCORED_STATUS_BUDGET_EXHAUSTED, result.status);
   EXPECT_EQ(0u, result.candidate_count);
@@ -759,7 +750,8 @@ TEST_F(ScoredLatticeAbiTest, CapabilityRejectionsReturnUnsupported) {
 
 }  // namespace
 
-TEST_F(ScoredLatticeDecoderDirectTest, MultiwordSentenceRetainsPerWordFallback) {
+TEST_F(ScoredLatticeDecoderDirectTest,
+       MultiwordSentenceRetainsPerWordFallback) {
   auto options = MakeOptions("nifangxin");
   auto result = Decode("nifangxin", options);
   const auto* candidate = FindCandidate(result, "你放心");
@@ -767,7 +759,8 @@ TEST_F(ScoredLatticeDecoderDirectTest, MultiwordSentenceRetainsPerWordFallback) 
   EXPECT_EQ(0.0, candidate->grammar_weight);
   EXPECT_EQ(candidate->dictionary_weight, candidate->total_weight);
   // Best two-word path is 你放(-1.0) + 心(-1.3); one fallback per word.
-  EXPECT_NEAR(-2.3 - 2*18.420680743952367 + 2*kFallbackPenalty, candidate->dictionary_weight, 1e-5);
+  EXPECT_NEAR(-2.3 - 2 * 18.420680743952367 + 2 * kFallbackPenalty,
+              candidate->dictionary_weight, 1e-5);
 }
 
 TEST_F(ScoredLatticeDecoderDirectTest, BoundaryTranspositionChargedOnce) {
@@ -775,7 +768,8 @@ TEST_F(ScoredLatticeDecoderDirectTest, BoundaryTranspositionChargedOnce) {
   for (const auto& raw : {std::string("nfiang"), std::string("nfiangxin")}) {
     auto options = MakeOptions(raw);
     auto result = Decode(raw, options);
-    const auto* candidate = FindCandidate(result, raw == "nfiang" ? "你放" : "你放心");
+    const auto* candidate =
+        FindCandidate(result, raw == "nfiang" ? "你放" : "你放心");
     ASSERT_NE(nullptr, candidate);
     EXPECT_DOUBLE_EQ(1.25, candidate->spelling_cost);
     EXPECT_NEAR(candidate->dictionary_weight + candidate->grammar_weight,
@@ -784,19 +778,21 @@ TEST_F(ScoredLatticeDecoderDirectTest, BoundaryTranspositionChargedOnce) {
 }
 
 TEST_F(ScoredLatticeAbiTest, ActiveGrammarAllowsSinglePhraseZeroContribution) {
-  auto warmup = RunQuery("nifang", {}, LINCE_SCORED_QUERY_MODEL_ACTIVE, session_);
+  auto warmup =
+      RunQuery("nifang", {}, LINCE_SCORED_QUERY_MODEL_ACTIVE, session_);
   lince_scored_decode_free(&warmup);
   const auto before = SnapshotUserDb();
-  auto result = RunQuery("nifang", {}, LINCE_SCORED_QUERY_MODEL_ACTIVE, session_);
+  auto result =
+      RunQuery("nifang", {}, LINCE_SCORED_QUERY_MODEL_ACTIVE, session_);
   ASSERT_EQ(LINCE_SCORED_STATUS_OK, result.status);
   ASSERT_EQ(1u, result.grammar_active);
   bool found = false;
-  for (uint32_t i=0; i<result.candidate_count; ++i) {
+  for (uint32_t i = 0; i < result.candidate_count; ++i) {
     const auto& c = result.candidates[i];
-    EXPECT_NEAR(c.dictionary_weight+c.grammar_weight,c.total_weight,1e-9);
-    if (Text(result,i)=="你放" && c.grammar_weight==0.0) {
-      found=true;
-      EXPECT_DOUBLE_EQ(c.dictionary_weight,c.total_weight);
+    EXPECT_NEAR(c.dictionary_weight + c.grammar_weight, c.total_weight, 1e-9);
+    if (Text(result, i) == "你放" && c.grammar_weight == 0.0) {
+      found = true;
+      EXPECT_DOUBLE_EQ(c.dictionary_weight, c.total_weight);
     }
   }
   EXPECT_TRUE(found);
@@ -804,26 +800,33 @@ TEST_F(ScoredLatticeAbiTest, ActiveGrammarAllowsSinglePhraseZeroContribution) {
   lince_scored_decode_free(&result);
 }
 
-TEST_F(ScoredLatticeDecoderDirectTest, NarrowDerivedReorderingRejectedAfterEdit) {
-  auto options=MakeOptions("nixfng", {{2, {{'a',1.0,LINCE_KEY_FLAG_ADJACENT}}}});
-  options.budget_ms=1000;
-  auto result=Decode("nixfng",options);
+TEST_F(ScoredLatticeDecoderDirectTest,
+       NarrowDerivedReorderingRejectedAfterEdit) {
+  auto options =
+      MakeOptions("nixfng", {{2, {{'a', 1.0, LINCE_KEY_FLAG_ADJACENT}}}});
+  options.budget_ms = 1000;
+  auto result = Decode("nixfng", options);
   for (const auto& c : result) {
     if (c.text == "你放") {
       EXPECT_GT(c.spelling_cost, 1.0);
     }
   }
 }
-TEST_F(ScoredLatticeDecoderDirectTest, NarrowNormalDeletionContractionRetained) {
-  auto options=MakeOptions("nixng", {{2, {{'f',1.0,LINCE_KEY_FLAG_ADJACENT}}}});
-  options.budget_ms=1000;
-  auto result=Decode("nixng",options);
-  const auto* c=FindCandidate(result,"你放");
-  ASSERT_NE(nullptr,c); EXPECT_DOUBLE_EQ(1.0,c->spelling_cost);
+TEST_F(ScoredLatticeDecoderDirectTest,
+       NarrowNormalDeletionContractionRetained) {
+  auto options =
+      MakeOptions("nixng", {{2, {{'f', 1.0, LINCE_KEY_FLAG_ADJACENT}}}});
+  options.budget_ms = 1000;
+  auto result = Decode("nixng", options);
+  const auto* c = FindCandidate(result, "你放");
+  ASSERT_NE(nullptr, c);
+  EXPECT_DOUBLE_EQ(1.0, c->spelling_cost);
 }
 TEST_F(ScoredLatticeDecoderDirectTest, NarrowZeroEditDerivedSpellingRetained) {
-  auto options=MakeOptions("niafng");options.budget_ms=1000;
-  auto result=Decode("niafng",options);
-  const auto* c=FindCandidate(result,"你放");
-  ASSERT_NE(nullptr,c); EXPECT_DOUBLE_EQ(0.0,c->spelling_cost);
+  auto options = MakeOptions("niafng");
+  options.budget_ms = 1000;
+  auto result = Decode("niafng", options);
+  const auto* c = FindCandidate(result, "你放");
+  ASSERT_NE(nullptr, c);
+  EXPECT_DOUBLE_EQ(0.0, c->spelling_cost);
 }

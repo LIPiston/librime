@@ -17,15 +17,15 @@
 #include <utility>
 #include <vector>
 
-#include <rime_api.h>
 #include <lince_scored_decode.h>
+#include <rime_api.h>
 
 namespace {
 
-constexpr int32_t kQueryDataSize = static_cast<int32_t>(
-    sizeof(lince_scored_query_v1) - sizeof(int32_t));
-constexpr int32_t kResultDataSize = static_cast<int32_t>(
-    sizeof(lince_scored_result_v1) - sizeof(int32_t));
+constexpr int32_t kQueryDataSize =
+    static_cast<int32_t>(sizeof(lince_scored_query_v1) - sizeof(int32_t));
+constexpr int32_t kResultDataSize =
+    static_cast<int32_t>(sizeof(lince_scored_result_v1) - sizeof(int32_t));
 
 constexpr int32_t kInvalid = LINCE_SCORED_STATUS_INVALID_ARGUMENT;
 constexpr int32_t kUnsupported = LINCE_SCORED_STATUS_UNSUPPORTED;
@@ -91,16 +91,14 @@ class TestSession {
   TestSession(const TestSession&) = delete;
   TestSession& operator=(const TestSession&) = delete;
 
-  bool Open(const std::string& schema_id,
-            bool private_mode,
-            bool no_learning) {
+  bool Open(const std::string& schema_id, bool private_mode, bool no_learning) {
     if (api_ == nullptr)
       return false;
     const std::string file = schema_id + ".schema.yaml";
     {
       std::ofstream out(file);
-      out << "schema:\n  schema_id: " << schema_id
-          << "\n  name: " << schema_id << "\n";
+      out << "schema:\n  schema_id: " << schema_id << "\n  name: " << schema_id
+          << "\n";
       if (!out)
         return false;
     }
@@ -185,9 +183,7 @@ class LinceScoredDecodeAbiTest : public ::testing::Test {
     SyncPointers();
   }
 
-  int32_t Run() {
-    return lince_scored_decode_query(&query_, &result_);
-  }
+  int32_t Run() { return lince_scored_decode_query(&query_, &result_); }
 
   int32_t RunExpect(int32_t expected) {
     const int32_t actual = Run();
@@ -303,8 +299,7 @@ TEST_F(LinceScoredDecodeAbiTest, ResultWritesRespectDeclaredDataSize) {
   {
     GuardedResult guarded = make_guarded();
     guarded.result.data_size = 4;  // covers data_size and abi only
-    const int32_t status =
-        lince_scored_decode_query(&query_, &guarded.result);
+    const int32_t status = lince_scored_decode_query(&query_, &guarded.result);
     EXPECT_EQ(kInvalid, status);
     EXPECT_EQ(777, guarded.result.status);
     EXPECT_EQ(7u, guarded.result.candidate_count);
@@ -316,8 +311,7 @@ TEST_F(LinceScoredDecodeAbiTest, ResultWritesRespectDeclaredDataSize) {
   {
     GuardedResult guarded = make_guarded();
     guarded.result.data_size = 8;  // covers status, nothing after
-    const int32_t status =
-        lince_scored_decode_query(&query_, &guarded.result);
+    const int32_t status = lince_scored_decode_query(&query_, &guarded.result);
     EXPECT_EQ(kInvalid, status);
     EXPECT_EQ(kInvalid, guarded.result.status);
     EXPECT_EQ(7u, guarded.result.candidate_count);
@@ -330,17 +324,13 @@ TEST_F(LinceScoredDecodeAbiTest, ResultWritesRespectDeclaredDataSize) {
 
 TEST_F(LinceScoredDecodeAbiTest, UnknownFlagBitsAreRejected) {
   ExpectInvalid("query unknown flag low", [&] { query_.flags = 1u << 3; });
-  ExpectInvalid("query unknown flag high",
-                [&] { query_.flags = 1u << 31; });
+  ExpectInvalid("query unknown flag high", [&] { query_.flags = 1u << 31; });
   ExpectInvalid("result unknown flag", [&] { result_.flags = 1u; });
-  ExpectInvalid("result unknown flag high",
-                [&] { result_.flags = 1u << 31; });
-  ExpectInvalid("key flag unknown bit", [&] {
-    flags_[0] = LINCE_KEY_FLAG_ACTUAL | (1u << 4);
-  });
-  ExpectInvalid("key flag unknown high bit", [&] {
-    flags_[0] = LINCE_KEY_FLAG_ACTUAL | (1u << 31);
-  });
+  ExpectInvalid("result unknown flag high", [&] { result_.flags = 1u << 31; });
+  ExpectInvalid("key flag unknown bit",
+                [&] { flags_[0] = LINCE_KEY_FLAG_ACTUAL | (1u << 4); });
+  ExpectInvalid("key flag unknown high bit",
+                [&] { flags_[0] = LINCE_KEY_FLAG_ACTUAL | (1u << 31); });
   ExpectInvalid("key flag zero", [&] { flags_[1] = 0u; });
 
   ResetQuery();
@@ -348,8 +338,8 @@ TEST_F(LinceScoredDecodeAbiTest, UnknownFlagBitsAreRejected) {
   EXPECT_EQ(kPrivacy, ExpectQueryStatus(kPrivacy));
 
   ResetQuery();
-  query_.flags = LINCE_SCORED_QUERY_MODEL_ACTIVE |
-                 LINCE_SCORED_QUERY_SUPPRESS_GRAMMAR;
+  query_.flags =
+      LINCE_SCORED_QUERY_MODEL_ACTIVE | LINCE_SCORED_QUERY_SUPPRESS_GRAMMAR;
   EXPECT_EQ(kPrivacy, ExpectQueryStatus(kPrivacy));
 }
 
@@ -364,14 +354,10 @@ TEST_F(LinceScoredDecodeAbiTest, ScalarBoundsAreRejected) {
                 [&] { query_.key_candidate_count = 0u; });
   ExpectInvalid("key_candidate_count 513",
                 [&] { query_.key_candidate_count = 513u; });
-  ExpectInvalid("max_spellings zero",
-                [&] { query_.max_spellings = 0u; });
-  ExpectInvalid("max_spellings 97",
-                [&] { query_.max_spellings = 97u; });
-  ExpectInvalid("max_sentences zero",
-                [&] { query_.max_sentences = 0u; });
-  ExpectInvalid("max_sentences 33",
-                [&] { query_.max_sentences = 33u; });
+  ExpectInvalid("max_spellings zero", [&] { query_.max_spellings = 0u; });
+  ExpectInvalid("max_spellings 97", [&] { query_.max_spellings = 97u; });
+  ExpectInvalid("max_sentences zero", [&] { query_.max_sentences = 0u; });
+  ExpectInvalid("max_sentences 33", [&] { query_.max_sentences = 33u; });
   ExpectInvalid("beam_width zero", [&] { query_.beam_width = 0u; });
   ExpectInvalid("beam_width 65", [&] { query_.beam_width = 65u; });
   ExpectInvalid("budget_ms zero", [&] { query_.budget_ms = 0u; });
@@ -396,13 +382,20 @@ TEST_F(LinceScoredDecodeAbiTest, MinAndMaxScalarBoundsReachPrivacyGate) {
   EXPECT_EQ(kPrivacy, ExpectQueryStatus(kPrivacy));
 }
 
-TEST_F(LinceScoredDecodeAbiTest, KeyOffsetsAndPerKeyCandidateCountsAreValidated) {
-  ExpectInvalid("offset zero nonzero",
-                [&] { offsets_[0] = 1u; SyncPointers(); });
-  ExpectInvalid("last offset below total",
-                [&] { offsets_.back() = offsets_.back() - 1u; SyncPointers(); });
-  ExpectInvalid("last offset above total",
-                [&] { offsets_.back() = offsets_.back() + 1u; SyncPointers(); });
+TEST_F(LinceScoredDecodeAbiTest,
+       KeyOffsetsAndPerKeyCandidateCountsAreValidated) {
+  ExpectInvalid("offset zero nonzero", [&] {
+    offsets_[0] = 1u;
+    SyncPointers();
+  });
+  ExpectInvalid("last offset below total", [&] {
+    offsets_.back() = offsets_.back() - 1u;
+    SyncPointers();
+  });
+  ExpectInvalid("last offset above total", [&] {
+    offsets_.back() = offsets_.back() + 1u;
+    SyncPointers();
+  });
   ExpectInvalid("offsets not monotonic", [&] {
     raw_ = "abc";
     BuildIdentityKeys();
@@ -420,22 +413,18 @@ TEST_F(LinceScoredDecodeAbiTest, KeyOffsetsAndPerKeyCandidateCountsAreValidated)
     offsets_ = {0u, 9u, 10u, 11u};
     chars_ = {'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'b', 'c'};
     costs_ = {0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0};
-    flags_ = {LINCE_KEY_FLAG_ACTUAL,
-              LINCE_KEY_FLAG_ADJACENT,
-              LINCE_KEY_FLAG_ADJACENT,
-              LINCE_KEY_FLAG_ADJACENT,
-              LINCE_KEY_FLAG_ADJACENT,
-              LINCE_KEY_FLAG_ADJACENT,
-              LINCE_KEY_FLAG_ADJACENT,
-              LINCE_KEY_FLAG_ADJACENT,
-              LINCE_KEY_FLAG_ADJACENT,
-              LINCE_KEY_FLAG_ACTUAL,
+    flags_ = {LINCE_KEY_FLAG_ACTUAL,   LINCE_KEY_FLAG_ADJACENT,
+              LINCE_KEY_FLAG_ADJACENT, LINCE_KEY_FLAG_ADJACENT,
+              LINCE_KEY_FLAG_ADJACENT, LINCE_KEY_FLAG_ADJACENT,
+              LINCE_KEY_FLAG_ADJACENT, LINCE_KEY_FLAG_ADJACENT,
+              LINCE_KEY_FLAG_ADJACENT, LINCE_KEY_FLAG_ACTUAL,
               LINCE_KEY_FLAG_ACTUAL};
     SyncPointers();
   });
 }
 
-TEST_F(LinceScoredDecodeAbiTest, KeyCandidatesRequireUniqueActualAndValidChars) {
+TEST_F(LinceScoredDecodeAbiTest,
+       KeyCandidatesRequireUniqueActualAndValidChars) {
   ExpectInvalid("missing actual", [&] {
     flags_[0] = LINCE_KEY_FLAG_ADJACENT;
     costs_[0] = 1.0;
@@ -483,18 +472,15 @@ TEST_F(LinceScoredDecodeAbiTest, NonFiniteAndOutOfRangeCostsAreRejected) {
     ExpectInvalid("key cost invalid", [&, bad] { costs_[0] = bad; });
   }
 
-  double Query::*const edit_costs[] = {
-      &Query::edit_cost_duplicate,
-      &Query::edit_cost_deletion,
-      &Query::edit_cost_insertion,
-      &Query::edit_cost_nearby_deletion,
+  double Query::* const edit_costs[] = {
+      &Query::edit_cost_duplicate,     &Query::edit_cost_deletion,
+      &Query::edit_cost_insertion,     &Query::edit_cost_nearby_deletion,
       &Query::edit_cost_transposition,
   };
-  for (double Query::*field : edit_costs) {
+  for (double Query::* field : edit_costs) {
     for (double bad : bad_costs) {
-      ExpectInvalid("edit cost invalid", [&, field, bad] {
-        query_.*field = bad;
-      });
+      ExpectInvalid("edit cost invalid",
+                    [&, field, bad] { query_.*field = bad; });
     }
   }
 
@@ -552,8 +538,7 @@ TEST_F(LinceScoredDecodeAbiTest,
 
   for (bool private_mode : {false, true}) {
     for (bool no_learning : {false, true}) {
-      SCOPED_TRACE(std::string("private=") +
-                   (private_mode ? "1" : "0") +
+      SCOPED_TRACE(std::string("private=") + (private_mode ? "1" : "0") +
                    " no_learning=" + (no_learning ? "1" : "0"));
       TestSession session(api);
       ASSERT_TRUE(session.Open("lince", private_mode, no_learning));
@@ -609,8 +594,7 @@ TEST_F(LinceScoredDecodeAbiTest,
       api->get_option(session.id(), "private_mode") != 0;
   const bool no_learning_before =
       api->get_option(session.id(), "_no_learning") != 0;
-  const bool ascii_before =
-      api->get_option(session.id(), "ascii_mode") != 0;
+  const bool ascii_before = api->get_option(session.id(), "ascii_mode") != 0;
   ASSERT_TRUE(private_before);
   ASSERT_TRUE(no_learning_before);
 
@@ -654,8 +638,7 @@ TEST_F(LinceScoredDecodeAbiTest,
   EXPECT_EQ(costs_before, costs_);
   EXPECT_EQ(flags_before, flags_);
 
-  EXPECT_EQ(private_before,
-            api->get_option(session.id(), "private_mode") != 0);
+  EXPECT_EQ(private_before, api->get_option(session.id(), "private_mode") != 0);
   EXPECT_EQ(no_learning_before,
             api->get_option(session.id(), "_no_learning") != 0);
   EXPECT_EQ(ascii_before, api->get_option(session.id(), "ascii_mode") != 0);

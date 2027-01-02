@@ -51,8 +51,7 @@ bool ResultCovers(const lince_scored_result_v1* result,
 }
 
 bool ValidCost(double value) {
-  return std::isfinite(value) && value >= 0.0 &&
-         value <= LINCE_SCORED_MAX_COST;
+  return std::isfinite(value) && value >= 0.0 && value <= LINCE_SCORED_MAX_COST;
 }
 
 bool ValidDictionaryWeight(double value) {
@@ -66,8 +65,7 @@ bool ValidTotalWeight(double value) {
 }
 
 bool ValidGrammarWeight(double value) {
-  return std::isfinite(value) &&
-         value > LINCE_SCORED_WEIGHT_FLOOR &&
+  return std::isfinite(value) && value > LINCE_SCORED_WEIGHT_FLOOR &&
          value <= LINCE_SCORED_MAX_GRAMMAR_BONUS;
 }
 
@@ -98,8 +96,7 @@ void ClearOutputs(lince_scored_result_v1* result) {
   if (ResultCovers(result, offsetof(Result, candidates),
                    sizeof(result->candidates)))
     result->candidates = nullptr;
-  if (ResultCovers(result, offsetof(Result, strings),
-                   sizeof(result->strings)))
+  if (ResultCovers(result, offsetof(Result, strings), sizeof(result->strings)))
     result->strings = nullptr;
 }
 
@@ -142,8 +139,7 @@ bool ValidSpellingBytes(const std::string& s) {
 bool ValidChineseText(const std::string& s) {
   if (s.empty() || s.size() > LINCE_SCORED_MAX_TEXT_BYTES)
     return false;
-  const unsigned char* data =
-      reinterpret_cast<const unsigned char*>(s.data());
+  const unsigned char* data = reinterpret_cast<const unsigned char*>(s.data());
   const size_t length = s.size();
   size_t index = 0;
   while (index < length) {
@@ -177,8 +173,7 @@ bool ValidChineseText(const std::string& s) {
         return false;
       codepoint = (codepoint << 6) | (next & 0x3Fu);
     }
-    if ((width == 2 && codepoint < 0x80) ||
-        (width == 3 && codepoint < 0x800) ||
+    if ((width == 2 && codepoint < 0x80) || (width == 3 && codepoint < 0x800) ||
         (width == 4 && codepoint < 0x10000) || codepoint > 0x10FFFF)
       return false;
     if (codepoint >= 0xD800 && codepoint <= 0xDFFF)
@@ -202,9 +197,9 @@ bool ValidCandidateWeights(const rime::ScoredLatticeCandidate& candidate,
       return false;
     if (candidate.total_weight != candidate.dictionary_weight)
       return false;
-  } else if (std::fabs(candidate.total_weight -
-                       (candidate.dictionary_weight +
-                        candidate.grammar_weight)) > 1e-6) {
+  } else if (std::fabs(candidate.total_weight - (candidate.dictionary_weight +
+                                                 candidate.grammar_weight)) >
+             1e-6) {
     return false;
   }
   return true;
@@ -284,8 +279,8 @@ int32_t PublishOk(lince_scored_query_v1 const* query,
   Candidate* candidates = nullptr;
   char* strings = nullptr;
   if (count > 0) {
-    candidates = static_cast<Candidate*>(
-        std::malloc(count * sizeof(Candidate)));
+    candidates =
+        static_cast<Candidate*>(std::malloc(count * sizeof(Candidate)));
     if (candidates == nullptr)
       return Fail(result, LINCE_SCORED_STATUS_INTERNAL);
     if (strings_bytes > 0) {
@@ -391,8 +386,8 @@ int32_t lince_scored_decode_query(const lince_scored_query_v1* query,
     return Fail(result, kInvalid);
 
   // 4. Unknown flag bits in the query and result headers.
-  if ((query->flags &
-       ~static_cast<uint32_t>(LINCE_SCORED_QUERY_KNOWN_FLAGS)) != 0u)
+  if ((query->flags & ~static_cast<uint32_t>(LINCE_SCORED_QUERY_KNOWN_FLAGS)) !=
+      0u)
     return Fail(result, kInvalid);
   if (result->flags != 0u)
     return Fail(result, kInvalid);
@@ -414,8 +409,7 @@ int32_t lince_scored_decode_query(const lince_scored_query_v1* query,
   if (query->max_sentences < 1u ||
       query->max_sentences > LINCE_SCORED_MAX_MAX_SENTENCES)
     return Fail(result, kInvalid);
-  if (query->beam_width < 1u ||
-      query->beam_width > LINCE_SCORED_MAX_BEAM_WIDTH)
+  if (query->beam_width < 1u || query->beam_width > LINCE_SCORED_MAX_BEAM_WIDTH)
     return Fail(result, kInvalid);
   if (query->budget_ms < 1u || query->budget_ms > LINCE_SCORED_MAX_BUDGET_MS)
     return Fail(result, kInvalid);
@@ -479,7 +473,8 @@ int32_t lince_scored_decode_query(const lince_scored_query_v1* query,
   if (raw_len < 3u || raw_len > 24u)
     return Fail(result, kUnsupported);
   for (uint32_t index = 0; index < raw_len; ++index) {
-    const unsigned char raw_char = static_cast<unsigned char>(query->raw[index]);
+    const unsigned char raw_char =
+        static_cast<unsigned char>(query->raw[index]);
     if (raw_char < 'a' || raw_char > 'z')
       return Fail(result, kUnsupported);
   }
@@ -517,8 +512,7 @@ int32_t lince_scored_decode_query(const lince_scored_query_v1* query,
         service->GetSession(static_cast<rime::SessionId>(query->session));
     if (!session || !session->engine())
       return Fail(result, kPrivacy);
-    rime::Dictionary* dictionary =
-        session->engine()->primary_dictionary();
+    rime::Dictionary* dictionary = session->engine()->primary_dictionary();
     if (!dictionary || !dictionary->loaded() || dictionary->tables().empty())
       return Fail(result, kUnsupported);
     rime::Prism* prism = dictionary->prism().get();
@@ -537,8 +531,7 @@ int32_t lince_scored_decode_query(const lince_scored_query_v1* query,
       rime::Schema* schema = session->schema();
       rime::Config* config = schema ? schema->config() : nullptr;
       std::string language;
-      if (!config ||
-          !config->GetString("grammar/language", &language) ||
+      if (!config || !config->GetString("grammar/language", &language) ||
           language.empty())
         return Fail(result, kUnsupported);
       auto* grammar_component = rime::Grammar::Require("grammar");
@@ -588,15 +581,14 @@ int32_t lince_scored_decode_query(const lince_scored_query_v1* query,
     rime::ScoredLatticeDecoder decoder(dictionary, prism, grammar.get(),
                                        std::move(options));
     rime::ScoredLatticeStats stats;
-    std::vector<rime::ScoredLatticeCandidate> decoded = decoder.Decode(
-        std::string(query->raw, raw_len), &stats);
+    std::vector<rime::ScoredLatticeCandidate> decoded =
+        decoder.Decode(std::string(query->raw, raw_len), &stats);
     if (stats.deadline_hit)
       return FailBudget(result);
-    const uint64_t elapsed_us =
-        static_cast<uint64_t>(
-            std::chrono::duration_cast<std::chrono::microseconds>(
-                std::chrono::steady_clock::now() - started)
-                .count());
+    const uint64_t elapsed_us = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - started)
+            .count());
     const bool grammar_active = stats.grammar_active;
     return PublishOk(query, result, decoded, grammar_active, stats.expansions,
                      elapsed_us);
