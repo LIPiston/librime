@@ -21,6 +21,7 @@
 #include <rime/algo/fs.h>
 #include <rime/algo/utilities.h>
 #include <rime/common.h>
+#include <rime/dict/dict_compiler.h>
 #include <rime/lever/compile_unit.h>
 #include <rime/lever/deployment_tasks.h>
 #include <rime/lever/user_dict_manager.h>
@@ -323,6 +324,8 @@ bool WorkspaceUpdate::Run(Deployer* deployer) {
   // this phase.
   CompileGraph graph;
   map<string, path> schemas;
+  map<string, string> dictionary_units;
+  DictChecksumCache checksum_cache;
   auto process_schema = [&](const string& schema_id, bool as_dependency) {
     if (schemas.find(schema_id) != schemas.end())  // already processed
       return;
@@ -350,9 +353,8 @@ bool WorkspaceUpdate::Run(Deployer* deployer) {
       ++failure;
       return;
     }
-    CompileUnit unit;
-    switch (CreateDictionaryCompileUnit(schema_id, std::move(schema_config),
-                                        false, &unit)) {
+    switch (AddSchemaCompileUnits(schema_id, std::move(schema_config), false,
+                                  &graph, &dictionary_units, &checksum_cache)) {
       case CompileUnitResult::kTrivial:
         ++success;  // not requiring a dictionary
         return;
@@ -360,11 +362,6 @@ bool WorkspaceUpdate::Run(Deployer* deployer) {
         ++failure;
         return;
       case CompileUnitResult::kCreated:
-        if (!graph.AddUnit(std::move(unit))) {
-          LOG(ERROR) << "failed to add compile unit for schema '" << schema_id
-                     << "'.";
-          ++failure;
-        }
         return;
     }
   };
@@ -377,9 +374,10 @@ bool WorkspaceUpdate::Run(Deployer* deployer) {
       continue;
     const string& schema_id = schema_property->str();
     process_schema(schema_id, false);
-    // the schema's own dictionary is compiled before its direct dependencies,
-    // matching the upstream serial build order (only one level; dependencies
-    // of dependencies are not compiled)
+    // Collect the schema's direct dependencies (only one level; dependencies
+    // of dependencies are not compiled). They are independent dictionary
+    // compiles and are scheduled from the same graph without artificial
+    // ordering edges back to the depending schema.
     the<Config> schema_config(schema_component->Create(schema_id));
     if (!schema_config)
       continue;
@@ -389,10 +387,6 @@ bool WorkspaceUpdate::Run(Deployer* deployer) {
         if (!dependency)
           continue;
         process_schema(dependency->str(), true);
-        if (!graph.AddDependency(schema_id, dependency->str())) {
-          LOG(INFO) << "dependency '" << dependency->str()
-                    << "' has no compile unit; ordering ignored.";
-        }
       }
     }
   }
@@ -540,21 +534,17 @@ bool SchemaUpdate::Run(Deployer* deployer) {
   if (!MaybeCreateDirectory(deployer->staging_dir)) {
     return false;
   }
-  CompileUnit unit;
-  switch (CreateDictionaryCompileUnit(schema_id, std::move(config), verbose_,
-                                      &unit)) {
+  CompileGraph graph;
+  map<string, string> dictionary_units;
+  DictChecksumCache checksum_cache;
+  switch (AddSchemaCompileUnits(schema_id, std::move(config), verbose_, &graph,
+                                &dictionary_units, &checksum_cache)) {
     case CompileUnitResult::kTrivial:
       return true;
     case CompileUnitResult::kError:
       return false;
     case CompileUnitResult::kCreated:
       break;
-  }
-  CompileGraph graph;
-  if (!graph.AddUnit(std::move(unit))) {
-    LOG(ERROR) << "failed to add compile unit for schema '" << schema_id
-               << "'.";
-    return false;
   }
   CompileScheduler scheduler;
   auto result = scheduler.Run(graph);

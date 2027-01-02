@@ -5,15 +5,19 @@
 // 2011-11-27 GONG Chen <chen.sst@gmail.com>
 //
 #include <algorithm>
+#include <atomic>
 #include <cfloat>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <mutex>
+#include <sstream>
 #include <string_view>
 
 #include <rime/algo/algebra.h>
 #include <rime/algo/utilities.h>
+#include <rime/config.h>
 #include <rime/dict/corrector.h>
 #include <rime/dict/dict_compiler.h>
 #include <rime/dict/dict_settings.h>
@@ -202,6 +206,135 @@ static uint32_t compute_dict_file_checksum(uint32_t initial_checksum,
   return cc.Checksum();
 }
 
+struct DictChecksumCache::Impl {
+  struct Entry {
+    std::mutex mutex;
+    bool done = false;
+    uint32_t value = 0;
+  };
+  std::mutex mutex;
+  map<string, std::shared_ptr<Entry>> entries;
+  std::atomic<size_t> compute_count{0};
+};
+
+DictChecksumCache::DictChecksumCache() : impl_(new Impl) {}
+DictChecksumCache::~DictChecksumCache() = default;
+
+uint32_t DictChecksumCache::GetOrCompute(const string& key,
+                                         const function<uint32_t()>& compute) {
+  std::shared_ptr<Impl::Entry> entry;
+  {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    auto& slot = impl_->entries[key];
+    if (!slot) {
+      slot = std::make_shared<Impl::Entry>();
+    }
+    entry = slot;
+  }
+  std::lock_guard<std::mutex> lock(entry->mutex);
+  if (!entry->done) {
+    entry->value = compute ? compute() : 0;
+    ++impl_->compute_count;
+    entry->done = true;
+  }
+  return entry->value;
+}
+
+size_t DictChecksumCache::compute_count() const {
+  return impl_->compute_count.load();
+}
+
+string DictChecksumCache::MakeKey(const string& dict_name,
+                                  const vector<path>& dict_files,
+                                  const string& preset_vocabulary_path) {
+  string key = dict_name;
+  for (const auto& file : dict_files) {
+    std::error_code ec;
+    auto normalized = std::filesystem::weakly_canonical(file, ec);
+    if (ec) {
+      normalized = file.lexically_normal();
+    }
+    key += '\n';
+    key += path(normalized).generic_to_utf8_string();
+  }
+  if (!preset_vocabulary_path.empty()) {
+    key += "\nv:";
+    key += preset_vocabulary_path;
+  }
+  return key;
+}
+
+uint32_t DictCompiler::CacheDictFileChecksum(uint32_t initial_checksum,
+                                             const vector<path>& dict_files,
+                                             DictSettings& settings) {
+  if (!checksum_cache_ || initial_checksum != 0 || dict_files.empty()) {
+    return compute_dict_file_checksum(initial_checksum, dict_files, settings);
+  }
+  string vocabulary;
+  if (settings.use_preset_vocabulary()) {
+    vocabulary = PresetVocabulary::DictFilePath(settings.vocabulary())
+                     .generic_to_utf8_string();
+  }
+  string key = DictChecksumCache::MakeKey(dict_name_, dict_files, vocabulary);
+  return checksum_cache_->GetOrCompute(key, [&] {
+    return compute_dict_file_checksum(initial_checksum, dict_files, settings);
+  });
+}
+
+// Checksum of the semantic schema content used to decide whether a prism must
+// be rebuilt. __build_info holds build-machine timestamps and the rime version;
+// excluding it keeps the checksum stable across machines and mtime changes,
+// while every behavioral key (speller/algebra, translator, schema, ...) still
+// contributes.
+static uint32_t compute_schema_file_checksum(const path& schema_file) {
+  if (schema_file.empty()) {
+    return 0;
+  }
+  Config config;
+  if (!config.LoadFromFile(schema_file)) {
+    LOG(WARNING) << "failed to load schema for checksum: '" << schema_file
+                 << "'; hashing raw bytes.";
+    return Checksum(schema_file);
+  }
+  an<ConfigItem> root = config.GetItem("");
+  if (!root || root->type() != ConfigItem::kMap) {
+    std::ostringstream out;
+    config.SaveToStream(out);
+    string data = out.str();
+    ChecksumComputer cc;
+    cc.ProcessBytes(data.data(), data.size());
+    return cc.Checksum();
+  }
+  an<ConfigMap> source = As<ConfigMap>(root);
+  an<ConfigMap> semantic = New<ConfigMap>();
+  for (const auto& entry : *source) {
+    if (entry.first == "__build_info") {
+      continue;
+    }
+    semantic->Set(entry.first, entry.second);
+  }
+  Config filtered;
+  filtered.SetItem("", semantic);
+  std::ostringstream out;
+  filtered.SaveToStream(out);
+  string data = out.str();
+  ChecksumComputer cc;
+  cc.ProcessBytes(data.data(), data.size());
+  return cc.Checksum();
+}
+
+static path resolve_table_read_path(const of<Table>& primary_table,
+                                    const string& dict_name,
+                                    ResourceResolver* target_resolver) {
+  path table_path = primary_table->file_path();
+  path staged = target_resolver->ResolvePath(dict_name + ".table.bin");
+  std::error_code ec;
+  if (std::filesystem::exists(staged, ec) && !ec) {
+    table_path = staged;
+  }
+  return table_path;
+}
+
 bool DictCompiler::Compile(const path& schema_file) {
   LOG(INFO) << "compiling dictionary for " << schema_file;
   bool build_table_from_source = true;
@@ -219,31 +352,47 @@ bool DictCompiler::Compile(const path& schema_file) {
                                     source_resolver_.get())) {
     return false;
   }
-  uint32_t dict_file_checksum =
-      compute_dict_file_checksum(0, dict_files, settings);
-  uint32_t schema_file_checksum =
-      schema_file.empty() ? 0 : Checksum(schema_file);
+  const bool skip_table = (options_ & kSkipTable) != 0;
+  const bool skip_prism = (options_ & kSkipPrism) != 0;
+  uint32_t dict_file_checksum = CacheDictFileChecksum(0, dict_files, settings);
+  uint32_t schema_file_checksum = compute_schema_file_checksum(schema_file);
   bool rebuild_table = false;
   bool rebuild_prism = false;
   const auto& primary_table = tables_[0];
-  if (primary_table->Exists() && primary_table->Load()) {
-    if (build_table_from_source) {
-      rebuild_table =
-          primary_table->dict_file_checksum() != dict_file_checksum ||
-          !primary_table->IsStringTableAligned();
+  if (!skip_table) {
+    if (primary_table->Exists() && primary_table->Load()) {
+      if (build_table_from_source) {
+        rebuild_table =
+            primary_table->dict_file_checksum() != dict_file_checksum ||
+            !primary_table->IsStringTableAligned();
+      } else {
+        dict_file_checksum = primary_table->dict_file_checksum();
+        LOG(INFO) << "reuse existing table: " << primary_table->file_path();
+      }
+      primary_table->Close();
+    } else if (build_table_from_source) {
+      rebuild_table = true;
     } else {
-      dict_file_checksum = primary_table->dict_file_checksum();
-      LOG(INFO) << "reuse existing table: " << primary_table->file_path();
+      LOG(ERROR) << "neither " << dict_name_ << ".dict.yaml nor " << dict_name_
+                 << ".table.bin exists.";
+      return false;
     }
-    primary_table->Close();
-  } else if (build_table_from_source) {
-    rebuild_table = true;
-  } else {
-    LOG(ERROR) << "neither " << dict_name_ << ".dict.yaml nor " << dict_name_
-               << ".table.bin exists.";
-    return false;
+  } else if (!build_table_from_source) {
+    // The prism unit runs after the dictionary unit; it only needs the table's
+    // recorded checksum when the source dictionary is unavailable.
+    Table table(resolve_table_read_path(primary_table, dict_name_,
+                                        target_resolver_.get()));
+    if (!table.Load()) {
+      LOG(ERROR) << "neither " << dict_name_ << ".dict.yaml nor " << dict_name_
+                 << ".table.bin exists.";
+      return false;
+    }
+    dict_file_checksum = table.dict_file_checksum();
+    table.Close();
   }
-  if (prism_->Exists() && prism_->Load()) {
+  if (skip_prism) {
+    rebuild_prism = false;
+  } else if (prism_->Exists() && prism_->Load()) {
     rebuild_prism = prism_->dict_file_checksum() != dict_file_checksum ||
                     prism_->schema_file_checksum() != schema_file_checksum;
     prism_->Close();
@@ -253,7 +402,7 @@ bool DictCompiler::Compile(const path& schema_file) {
   LOG(INFO) << dict_file << "[" << dict_files.size() << " file(s)]"
             << " (" << dict_file_checksum << ")";
   LOG(INFO) << schema_file << " (" << schema_file_checksum << ")";
-  {
+  if (!skip_table) {
     the<ResourceResolver> resolver(
         Service::instance().CreateDeployedResourceResolver(
             {"find_reverse_db", "", ".reverse.bin"}));
@@ -263,31 +412,38 @@ bool DictCompiler::Compile(const path& schema_file) {
         (build_table_from_source && !reverse_db.IsStringTableAligned())) {
       rebuild_table = true;
     }
+    if (build_table_from_source && (options_ & kRebuildTable)) {
+      rebuild_table = true;
+    }
   }
-  if (build_table_from_source && (options_ & kRebuildTable)) {
-    rebuild_table = true;
-  }
-  if (options_ & kRebuildPrism) {
+  if (!skip_prism && (options_ & kRebuildPrism)) {
     rebuild_prism = true;
   }
   Syllabary syllabary;
-  if (rebuild_table) {
-    EntryCollector collector;
-    if (!BuildTable(0, collector, &settings, dict_files, dict_file_checksum)) {
-      return false;
+  if (!skip_table) {
+    if (rebuild_table) {
+      EntryCollector collector;
+      if (!BuildTable(0, collector, &settings, dict_files,
+                      dict_file_checksum)) {
+        return false;
+      }
+      syllabary = std::move(collector.syllabary);
+    } else if (!packs_.empty()) {
+      Table table(resolve_table_read_path(primary_table, dict_name_,
+                                          target_resolver_.get()));
+      if (table.Load() && table.GetSyllabary(&syllabary))
+        table.Close();
+      else
+        LOG(WARNING) << "couldn't load syllabary from '" << schema_file << "'";
     }
-    syllabary = std::move(collector.syllabary);
-  } else if (!packs_.empty()) {
-    if (primary_table->Load() && primary_table->GetSyllabary(&syllabary))
-      primary_table->Close();
-    else
-      LOG(WARNING) << "couldn't load syllabary from '" << schema_file << "'";
   }
-  if (rebuild_prism && !BuildPrism(schema_file, dict_file_checksum,
-                                   schema_file_checksum, syllabary)) {
+  if (!skip_prism && rebuild_prism &&
+      !BuildPrism(schema_file, dict_file_checksum, schema_file_checksum,
+                  syllabary)) {
     return false;
   }
-  for (size_t table_index = 1; table_index < tables_.size(); ++table_index) {
+  for (size_t table_index = 1; !skip_table && table_index < tables_.size();
+       ++table_index) {
     const auto& pack_name = packs_[table_index - 1];
     auto pack_table = tables_[table_index];
     DictSettings settings;
@@ -401,16 +557,22 @@ bool DictCompiler::BuildPrism(const path& schema_file,
       relocate_target(prism_->file_path(), target_resolver_.get());
   prism_ = New<Prism>(target_path);
 
-  // reuse the in-memory syllabary when available; otherwise load it from the
-  // primary table, which may not have been rebuilt
+  // reuse the in-memory syllabary when available; otherwise load it from a
+  // fresh mapping of the primary table so concurrent prism units never share
+  // a mutable Table object and always see the table rebuilt by the dictionary
+  // unit in the staging directory.
   Syllabary loaded_syllabary;
   const Syllabary* syllables = &syllabary;
   if (syllables->empty()) {
-    const auto& primary_table = tables_[0];
-    if (!primary_table->Load() ||
-        !primary_table->GetSyllabary(&loaded_syllabary) ||
-        loaded_syllabary.empty())
+    Table primary_table(resolve_table_read_path(tables_[0], dict_name_,
+                                                target_resolver_.get()));
+    if (!primary_table.Load() ||
+        !primary_table.GetSyllabary(&loaded_syllabary) ||
+        loaded_syllabary.empty()) {
+      LOG(ERROR) << "couldn't load syllabary from primary table of '"
+                 << dict_name_ << "'.";
       return false;
+    }
     syllables = &loaded_syllabary;
   }
   // apply spelling algebra and prepare corrections (if enabled)

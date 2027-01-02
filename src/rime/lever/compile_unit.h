@@ -12,7 +12,9 @@
 
 namespace rime {
 
+class CompileGraph;
 class Config;
+class DictChecksumCache;
 class Dictionary;
 
 // A unit of the compiling process. Each compiling module declares the files it
@@ -63,8 +65,44 @@ CompileUnitResult CreateDictionaryCompileUnit(const string& schema_id,
                                               bool verbose,
                                               CompileUnit* unit);
 
-// Estimates the peak memory of compiling the named dictionary from the size
-// of its source file.
+// The split compile units for a schema: one shared dictionary unit (primary
+// table, reverse db and packs) and one per-schema prism unit. The dictionary
+// unit id is derived from the dictionary identity so schemas sharing a
+// dictionary reuse the same unit; the prism unit id is |schema_id|.
+struct DictionaryCompileUnits {
+  string dictionary_key;
+  string dictionary_unit_id;
+  CompileUnit dictionary_unit;
+  CompileUnit prism_unit;
+};
+
+// Creates the split compile units for the given schema. Takes ownership of
+// |schema_config| in every case. When |checksum_cache| is null the two units
+// created here still share a private cache, so the dictionary checksum is
+// computed once for them.
+CompileUnitResult CreateDictionaryCompileUnits(
+    const string& schema_id,
+    the<Config> schema_config,
+    bool verbose,
+    DictionaryCompileUnits* units,
+    DictChecksumCache* checksum_cache = nullptr);
+
+// Adds the split compile units of a schema to |graph|. A shared dictionary
+// unit is added only once per dictionary_key and every prism unit depends only
+// on its own dictionary unit. |dictionary_units| maps dictionary_key to the
+// already-added dictionary unit id. Passing the same |checksum_cache| for all
+// schemas of one deployment cycle shares each dictionary's CRC32.
+CompileUnitResult AddSchemaCompileUnits(
+    const string& schema_id,
+    the<Config> schema_config,
+    bool verbose,
+    CompileGraph* graph,
+    map<string, string>* dictionary_units,
+    DictChecksumCache* checksum_cache = nullptr);
+
+// Estimates the peak memory of compiling the named dictionary from the sizes
+// of all source files listed by its DictSettings::GetTables() (the dictionary
+// itself plus every import_tables entry).
 uint64_t EstimateCompileMemory(const string& dict_name);
 
 // Compiles |dict| into artifacts resolved from |compiled_schema_path|.

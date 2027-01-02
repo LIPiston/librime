@@ -32,8 +32,11 @@ const int32_t kSpellingTypeMask = ~kTypeIsCorrectionMask;
 
 }  // namespace
 
-const char kPrismFormat[] = "Rime::Prism/5.0";
-const double kPrismFormatVersion = 5.0;
+// 6.0: schema_file_checksum covers the semantic schema content only
+// (the build-machine __build_info section is excluded). Old 5.0 prisms are
+// rejected and rebuilt once so a stale mtime-derived checksum is never reused.
+const char kPrismFormat[] = "Rime::Prism/6.0";
+const double kPrismFormatVersion = 6.0;
 
 const char kPrismFormatPrefix[] = "Rime::Prism/";
 const size_t kPrismFormatPrefixLen = sizeof(kPrismFormatPrefix) - 1;

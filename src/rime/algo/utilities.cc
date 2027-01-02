@@ -51,6 +51,11 @@ void ChecksumComputer::ProcessFile(const path& file_path) {
   }
 }
 
+void ChecksumComputer::ProcessBytes(const void* data, size_t size) {
+  if (data && size > 0)
+    crc_.process_bytes(data, size);
+}
+
 uint32_t ChecksumComputer::Checksum() {
   return crc_.checksum();
 }

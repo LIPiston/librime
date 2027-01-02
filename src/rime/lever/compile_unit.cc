@@ -5,9 +5,9 @@
 #include <rime/build_config.h>
 
 #include <algorithm>
+#include <fstream>
 #ifndef RIME_NO_THREADING
 #include <condition_variable>
-#include <fstream>
 #include <mutex>
 #include <thread>
 #ifdef _WIN32
@@ -21,8 +21,11 @@
 #endif  // !RIME_NO_THREADING
 
 #include <rime/common.h>
+#include <rime/config.h>
 #include <rime/dict/dict_compiler.h>
+#include <rime/dict/dict_settings.h>
 #include <rime/dict/dictionary.h>
+#include <rime/dict/preset_vocabulary.h>
 #include <rime/lever/compile_unit.h>
 #include <rime/resource.h>
 #include <rime/schema.h>
@@ -36,6 +39,11 @@ namespace rime {
 namespace {
 
 constexpr uint64_t kEstimatedBytesPerSourceByte = 32;
+// Prism builds are small compared with the dictionary table build, but the
+// English prisms (tens of MB of spellings) still need scheduling headroom.
+constexpr uint64_t kEstimatedPrismBytesPerOutputByte = 8;
+constexpr uint64_t kEstimatedPrismMinMemory = 8ull * 1024 * 1024;
+constexpr uint64_t kEstimatedPrismFallbackMemory = 64ull * 1024 * 1024;
 
 #ifndef RIME_NO_THREADING
 constexpr unsigned kMaxConcurrency = 4;
@@ -131,12 +139,61 @@ uint64_t EstimateCompileMemory(const string& dict_name) {
       Service::instance().CreateResourceResolver({"source_file", "", ""}));
   path dict_file = source_resolver->ResolvePath(dict_name + ".dict.yaml");
   uint64_t size = 0;
-  std::error_code ec;
-  if (auto s = fs::file_size(dict_file, ec); !ec) {
-    size = (uint64_t)s;
+  bool loaded = false;
+  {
+    std::ifstream fin(dict_file.c_str());
+    DictSettings settings;
+    if (fin.good() && settings.LoadDictHeader(fin)) {
+      loaded = true;
+      if (auto tables = settings.GetTables()) {
+        for (auto& it : *tables) {
+          auto value = As<ConfigValue>(it);
+          if (!value) {
+            continue;
+          }
+          path table_file =
+              source_resolver->ResolvePath(value->str() + ".dict.yaml");
+          std::error_code ec;
+          if (auto s = fs::file_size(table_file, ec); !ec) {
+            size += (uint64_t)s;
+          }
+        }
+      }
+      if (settings.use_preset_vocabulary()) {
+        std::error_code ec;
+        if (auto s = fs::file_size(
+                PresetVocabulary::DictFilePath(settings.vocabulary()), ec);
+            !ec) {
+          size += (uint64_t)s;
+        }
+      }
+    }
+  }
+  if (!loaded || size == 0) {
+    std::error_code ec;
+    if (auto s = fs::file_size(dict_file, ec); !ec) {
+      size = (uint64_t)s;
+    }
   }
   return size * kEstimatedBytesPerSourceByte;
 }
+
+namespace {
+
+uint64_t EstimatePrismMemory(const path& prism_file) {
+  std::error_code ec;
+  uint64_t size = 0;
+  if (auto s = fs::file_size(prism_file, ec); !ec) {
+    size = (uint64_t)s;
+  }
+  if (size == 0) {
+    return kEstimatedPrismFallbackMemory;
+  }
+  return (std::max)(kEstimatedPrismMinMemory,
+                    size * kEstimatedPrismBytesPerOutputByte);
+}
+
+}  // namespace
 
 CompileUnitResult CreateDictionaryCompileUnit(const string& schema_id,
                                               the<Config> schema_config,
@@ -173,6 +230,135 @@ CompileUnitResult CreateDictionaryCompileUnit(const string& schema_id,
       dict_to_compile->prism()->file_path().stem().to_utf8_string());
   new_unit.AddOutput(dict_to_compile->name());  // reverse db
   *unit = std::move(new_unit);
+  return CompileUnitResult::kCreated;
+}
+
+CompileUnitResult CreateDictionaryCompileUnits(
+    const string& schema_id,
+    the<Config> schema_config,
+    bool verbose,
+    DictionaryCompileUnits* units,
+    DictChecksumCache* checksum_cache) {
+  if (!units) {
+    return CompileUnitResult::kError;
+  }
+  Schema schema(schema_id, schema_config.release());
+  string dict_name;
+  if (!schema.config()->GetString("translator/dictionary", &dict_name)) {
+    return CompileUnitResult::kTrivial;
+  }
+  an<Dictionary> dict(
+      Dictionary::Require("dictionary")->Create({&schema, "translator"}));
+  if (!dict) {
+    LOG(ERROR) << "Error creating dictionary '" << dict_name << "'.";
+    return CompileUnitResult::kError;
+  }
+  the<ResourceResolver> compiled_resolver(
+      Service::instance().CreateDeployedResourceResolver(
+          {"compiled_schema", "", ".schema.yaml"}));
+  path compiled_schema_path = compiled_resolver->ResolvePath(schema_id);
+
+  an<DictChecksumCache> owned_cache;
+  DictChecksumCache* cache = checksum_cache;
+  if (!cache) {
+    owned_cache = New<DictChecksumCache>();
+    cache = owned_cache.get();
+  }
+
+  string dictionary_key = dict_name;
+  string dictionary_id = "dict:" + dict_name;
+  for (const auto& pack : dict->packs()) {
+    dictionary_key += '\n';
+    dictionary_key += pack;
+    dictionary_id += "+" + pack;
+  }
+  uint64_t dictionary_memory = EstimateCompileMemory(dict_name);
+  for (const auto& pack : dict->packs()) {
+    dictionary_memory += EstimateCompileMemory(pack);
+  }
+
+  CompileUnit dictionary_unit(
+      dictionary_id, dictionary_memory,
+      [dict, compiled_schema_path, verbose, cache, owned_cache]() {
+        (void)owned_cache;
+        DictCompiler compiler(dict.get());
+        if (cache) {
+          compiler.set_checksum_cache(cache);
+        }
+        int options = DictCompiler::kSkipPrism;
+        if (verbose) {
+          options |= DictCompiler::kRebuildTable | DictCompiler::kDump;
+        }
+        compiler.set_options(options);
+        return compiler.Compile(compiled_schema_path);
+      });
+  for (const auto& table : dict->tables()) {
+    dictionary_unit.AddOutput(table->file_path().stem().to_utf8_string());
+  }
+  dictionary_unit.AddOutput(dict->name());  // reverse db
+
+  CompileUnit prism_unit(
+      schema_id, EstimatePrismMemory(dict->prism()->file_path()),
+      [dict, compiled_schema_path, verbose, cache, owned_cache]() {
+        (void)owned_cache;
+        DictCompiler compiler(dict.get());
+        if (cache) {
+          compiler.set_checksum_cache(cache);
+        }
+        int options = DictCompiler::kSkipTable;
+        if (verbose) {
+          options |= DictCompiler::kRebuildPrism | DictCompiler::kDump;
+        }
+        compiler.set_options(options);
+        return compiler.Compile(compiled_schema_path);
+      });
+  prism_unit.AddOutput(dict->prism()->file_path().stem().to_utf8_string());
+
+  units->dictionary_key = std::move(dictionary_key);
+  units->dictionary_unit_id = std::move(dictionary_id);
+  units->dictionary_unit = std::move(dictionary_unit);
+  units->prism_unit = std::move(prism_unit);
+  return CompileUnitResult::kCreated;
+}
+
+CompileUnitResult AddSchemaCompileUnits(const string& schema_id,
+                                        the<Config> schema_config,
+                                        bool verbose,
+                                        CompileGraph* graph,
+                                        map<string, string>* dictionary_units,
+                                        DictChecksumCache* checksum_cache) {
+  if (!graph || !dictionary_units) {
+    return CompileUnitResult::kError;
+  }
+  DictionaryCompileUnits units;
+  CompileUnitResult result = CreateDictionaryCompileUnits(
+      schema_id, std::move(schema_config), verbose, &units, checksum_cache);
+  if (result != CompileUnitResult::kCreated) {
+    return result;
+  }
+  string dictionary_id;
+  auto found = dictionary_units->find(units.dictionary_key);
+  if (found == dictionary_units->end()) {
+    dictionary_id = units.dictionary_unit_id;
+    if (!graph->AddUnit(std::move(units.dictionary_unit))) {
+      LOG(ERROR) << "failed to add dictionary compile unit '" << dictionary_id
+                 << "'.";
+      return CompileUnitResult::kError;
+    }
+    (*dictionary_units)[units.dictionary_key] = dictionary_id;
+  } else {
+    dictionary_id = found->second;
+  }
+  if (!graph->AddUnit(std::move(units.prism_unit))) {
+    LOG(ERROR) << "failed to add prism compile unit for schema '" << schema_id
+               << "'.";
+    return CompileUnitResult::kError;
+  }
+  if (!graph->AddDependency(dictionary_id, schema_id)) {
+    LOG(ERROR) << "failed to order prism compile unit '" << schema_id
+               << "' after dictionary unit '" << dictionary_id << "'.";
+    return CompileUnitResult::kError;
+  }
   return CompileUnitResult::kCreated;
 }
 
